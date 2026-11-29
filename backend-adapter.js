@@ -1,23 +1,58 @@
 /*
- * BACKEND PLACEHOLDER — replace these methods when Firebase / Render is connected.
- * Keep privileged operations on a secure server, never in browser code.
+ * SUPABASE BACKEND ADAPTER — SINGLE-USER (one workspace per farmer)
+ * Each user has exactly one farm_workspaces row, keyed by user_id.
+ * RLS policies ensure auth.uid() = user_id, so no user can read another's data.
+ *
+ * Requires: window.supabaseClient (from supabase-client.js)
  */
 window.MugambiBackend = {
-  ready: false,
+  ready: true,
 
   async loadWorkspace() {
-    throw new Error('Backend is not connected yet.');
+    const { data: { user } } = await window.supabaseClient.auth.getUser();
+    if (!user) throw new Error('Not signed in');
+
+    const { data, error } = await window.supabaseClient
+      .from('farm_workspaces')
+      .select('data')
+      .eq('user_id', user.id)
+      .maybeSingle();
+
+    if (error) throw error;
+    return data?.data || null;
   },
 
-  async saveRecord(collectionName, record) {
-    throw new Error('Backend is not connected yet.');
-  },
+  async saveWorkspace(workspaceData) {
+    const { data: { user } } = await window.supabaseClient.auth.getUser();
+    if (!user) throw new Error('Not signed in');
 
-  async deleteRecord(collectionName, recordId) {
-    throw new Error('Backend is not connected yet.');
+    const { error } = await window.supabaseClient
+      .from('farm_workspaces')
+      .upsert(
+        {
+          user_id: user.id,
+          data: workspaceData,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'user_id' }
+      );
+
+    if (error) throw error;
   },
 
   async deleteAllWorkspaceData() {
-    throw new Error('Backend reset is not connected yet.');
+    const { data: { user } } = await window.supabaseClient.auth.getUser();
+    if (!user) throw new Error('Not signed in');
+
+    const { error } = await window.supabaseClient
+      .from('farm_workspaces')
+      .delete()
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+  },
+
+  async signOut() {
+    await window.supabaseClient.auth.signOut();
   }
 };

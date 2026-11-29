@@ -1,23 +1,23 @@
 /*
- * MUGAMBI'S FARM — FRONT-END PREVIEW
- * Plain HTML, CSS and JavaScript. No framework required.
+ * MUGAMBI'S FARM — FRONT-END (Supabase-connected, single-user)
  *
- * BACKEND HAND-OFF:
- * The UI currently stores demo records in this browser's localStorage.
- * When Firebase/Render is ready, the backend developer can expose:
- *   window.MugambiBackend = {
- *     ready: true,
- *     loadWorkspace: async () => ({ ...workspaceData }),
- *     saveRecord: async (collectionName, record) => { ... },
- *     deleteAllWorkspaceData: async () => { ... } // server-side, authenticated owner only
- *   };
- * See README.md for the suggested data structure and integration contract.
+ * Data lives in Supabase (farm_workspaces table, RLS-protected).
+ * localStorage is kept as an offline cache / instant write buffer.
+ *
+ * Required files loaded BEFORE this one (in index.html, in this order):
+ *   1. https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2
+ *   2. supabase-client.js       (creates window.supabaseClient)
+ *   3. backend-adapter.js       (creates window.MugambiBackend)
+ *   4. app.js                   (this file)
+ *
+ * NOTE: Sections marked "RECONSTRUCTED" were not present in the original
+ * paste (file cut off mid-renderSettings). If your original had custom logic
+ * in renderSettings / notifications / tour, merge it back.
  */
 (() => {
   'use strict';
 
   const STORAGE_KEY = 'mugambi-farm:workspace:v1';
-  const NAMESPACE = 'mugambi-farm:';
   const MASS_UNITS = { kg: 1, t: 1000 };
   const CATEGORIES = [
     'Land preparation', 'Seeds & planting', 'Fertiliser', 'Crop protection',
@@ -111,7 +111,6 @@
   let selectedSite = state.preferences.siteFilter || 'all';
   let splashTimer = null;
   let activeTourStep = 0;
-  let pendingReset = false;
 
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
@@ -136,10 +135,28 @@
     if (state.preferences.displayMassUnit === 't') return `${number(n / 1000)} t`;
     return `${number(n)} kg`;
   };
+
+  /* ============================================================
+     store() — saves locally (instant) + Supabase (debounced)
+     ============================================================ */
+  let saveTimer = null;
   const store = () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     applyTheme();
+
+    if (window.MugambiBackend?.ready) {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        try {
+          await window.MugambiBackend.saveWorkspace(state.data);
+        } catch (err) {
+          console.error('Cloud save failed:', err);
+          toast('Cloud save failed', 'Saved locally, but not synced. Check your connection.', 'error');
+        }
+      }, 500);
+    }
   };
+
   const dateWithinPeriod = date => {
     if (selectedPeriod === 'all') return true;
     const d = new Date(`${date}T23:59:59`);
@@ -150,6 +167,7 @@
   };
   const periodLabel = () => ({ '30d': 'Last 30 days', '90d': 'Last 90 days', '12m': 'Last 12 months', all: 'All records' }[selectedPeriod] || 'Last 12 months');
   const recordsInPeriod = (list) => list.filter(r => dateWithinPeriod(r.date || r.createdAt?.slice(0, 10)) && (selectedSite === 'all' || r.siteId === selectedSite));
+
   function siteFilterSelect(id) {
     return `<select class="filter-select" id="${id}" aria-label="Filter by farm location"><option value="all" ${selectedSite === 'all' ? 'selected' : ''}>All locations</option>${state.data.sites.map(site => `<option value="${site.id}" ${selectedSite === site.id ? 'selected' : ''}>${esc(site.name)}</option>`).join('')}</select>`;
   }
@@ -169,20 +187,34 @@
     if (!window.MugambiBackend?.ready || typeof window.MugambiBackend.loadWorkspace !== 'function') return;
     try {
       const remote = await window.MugambiBackend.loadWorkspace();
-      if (!remote || typeof remote !== 'object') throw new Error('The backend returned an invalid workspace response.');
+      if (!remote || typeof remote !== 'object') return;
       const blank = emptyData();
       Object.keys(blank).forEach(key => {
         if (!Array.isArray(remote[key])) remote[key] = blank[key];
       });
       state.data = { ...blank, ...remote };
-      store();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (error) {
       console.error('Workspace loading failed:', error);
       toast('Could not load cloud records', 'The backend connection needs attention. The local preview remains available.', 'error');
     }
   }
 
-  function enterWorkspace() {
+  /* ============================================================
+     enterWorkspace() — gated on Supabase auth
+     ============================================================ */
+  async function enterWorkspace() {
+    if (!window.supabaseClient) {
+      alert('Supabase is not loaded. Check index.html.');
+      return;
+    }
+
+    const { data: { user } } = await window.supabaseClient.auth.getUser();
+    if (!user) {
+      showAuthScreen();
+      return;
+    }
+
     if (splashTimer) clearTimeout(splashTimer);
     $('#splashScreen').classList.add('is-leaving');
     setTimeout(async () => {
@@ -194,6 +226,74 @@
       refreshNotifications();
       if (!state.preferences.tourSeen) setTimeout(startTour, 650);
     }, 450);
+  }
+
+  /* ============================================================
+     showAuthScreen() — sign in ONLY (no signup button)
+     ============================================================ */
+  function showAuthScreen() {
+    $('#splashScreen').style.display = 'none';
+    $('#appShell').classList.add('is-hidden');
+
+    const root = document.getElementById('authRoot');
+    if (!root) {
+      alert('authRoot container missing in index.html.');
+      return;
+    }
+    root.classList.remove('is-hidden');
+    root.innerHTML = `
+      <div style="min-height:100vh;display:grid;place-items:center;background:var(--canvas);padding:20px">
+        <div class="panel-card" style="width:min(430px,100%);padding:28px">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+            <div class="brand-mark brand-mark-small" style="width:38px;height:38px;background:var(--green-800);color:white;border-radius:11px;display:grid;place-items:center">
+              <svg viewBox="0 0 64 64" style="width:22px;height:22px"><path d="M32 52V29" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/><path d="M32 34C15 34 10 24 10 12c13 0 22 5 22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 43c17 0 22-10 22-22-13 0-22 5-22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/></svg>
+            </div>
+            <strong style="font:800 16px var(--font-head);color:var(--ink)">Mugambi's Farm</strong>
+          </div>
+          <h2 style="margin:0 0 4px;font:800 22px var(--font-head);color:var(--ink)">Sign in to your workspace</h2>
+          <p style="margin:0 0 20px;color:var(--muted);font-size:12px;line-height:1.55">Sign in to access your farm workspace.</p>
+          <form id="authForm" autocomplete="on">
+            <label class="field-label" for="authEmail">Email</label>
+            <input id="authEmail" type="email" required autocomplete="email"
+              style="width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;font-size:14px" />
+
+            <label class="field-label" for="authPassword">Password</label>
+            <input id="authPassword" type="password" required minlength="6" autocomplete="current-password"
+              style="width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:10px;margin-bottom:16px;font-size:14px" />
+
+            <div id="authError" style="color:var(--danger);font-size:12px;margin-bottom:10px;min-height:16px"></div>
+
+            <button type="submit" id="authSignInBtn" class="primary-button" style="width:100%;min-height:44px">
+              Sign in
+            </button>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const errEl = document.getElementById('authError');
+    const emailEl = document.getElementById('authEmail');
+    const passEl = document.getElementById('authPassword');
+    const signInBtn = document.getElementById('authSignInBtn');
+
+    document.getElementById('authForm').onsubmit = async (e) => {
+      e.preventDefault();
+      errEl.style.color = 'var(--danger)';
+      errEl.textContent = '';
+      signInBtn.disabled = true;
+      signInBtn.textContent = 'Signing in…';
+
+      const { error } = await window.supabaseClient.auth.signInWithPassword({
+        email: emailEl.value.trim(),
+        password: passEl.value
+      });
+      signInBtn.disabled = false;
+      signInBtn.textContent = 'Sign in';
+
+      if (error) { errEl.textContent = error.message; return; }
+      root.classList.add('is-hidden');
+      await enterWorkspace();
+    };
   }
 
   function setPage(page) {
@@ -376,17 +476,16 @@
     const total = list.reduce((s,e) => s + Number(e.amountKes || 0), 0);
     return `${pageIntro('FINANCIAL RECORDS', 'Expenses', 'Capture every farm expense and assign it to a location, crop or livestock group where possible. This is the financial record used in the dashboard calculations.', `<button class="primary-button" data-open-form="expense" type="button">${icon('plus')}Record expense</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('All recorded expenses', money(total), `${list.length} expense record${list.length === 1 ? '' : 's'}`, 'wallet')}${makeMetric('Expense categories', number(new Set(list.map(e => e.category)).size), 'Categories used so far', 'filter')}</div>
-      <section class="panel-card"><div class="panel-heading"><div><h3>Expense register</h3><p>All expenses recorded in this browser preview</p></div><button class="secondary-button" data-export="expenses" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','DESCRIPTION / CATEGORY','LOCATION','ENTERPRISE','AMOUNT','PAYMENT','ACTIONS'], rows, '') : emptyState('No expenses recorded', 'Start with an expense Mugambi has actually paid or committed to. Categorising it correctly helps the reports explain where the money goes.', 'Record first expense', 'expense', 'wallet')}</section>`;
+      <section class="panel-card"><div class="panel-heading"><div><h3>Expense register</h3><p>All expenses recorded in this workspace</p></div><button class="secondary-button" data-export="expenses" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','DESCRIPTION / CATEGORY','LOCATION','ENTERPRISE','AMOUNT','PAYMENT','ACTIONS'], rows, '') : emptyState('No expenses recorded', 'Start with an expense Mugambi has actually paid or committed to. Categorising it correctly helps the reports explain where the money goes.', 'Record first expense', 'expense', 'wallet')}</section>`;
   }
 
   function renderCapital() {
     const list = [...state.data.capitalEntries].sort((a,b) => b.date.localeCompare(a.date));
     const sumType = type => list.filter(x=>x.type===type).reduce((sum,x)=>sum+Number(x.amountKes||0),0);
     const rows = list.map(x => `<tr><td>${shortDate(x.date)}</td><td><strong>${esc(x.description)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(x.type)}</div></td><td>${esc(siteName(x.siteId))}</td><td><strong>${money(x.amountKes)}</strong></td><td><button class="inline-link" data-edit-record="capital" data-record-id="${x.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="capital" data-record-id="${x.id}" type="button">Delete</button></td></tr>`);
-    return `${pageIntro('CAPITAL VISIBILITY', 'Capital & assets', 'Keep owner capital, financing and major asset purchases visible without mixing them into ordinary operating expenses. This helps separate the money invested in the farm from the daily cost of running it.', `<button class="primary-button" data-open-form="capital" type="button">${icon('plus')}Add capital record</button>`)}
+    return `${pageIntro('CAPITAL VISIBILITY', 'Capital & assets', 'Keep owner capital, financing and major asset purchases visible without mixing them into ordinary operating expenses.', `<button class="primary-button" data-open-form="capital" type="button">${icon('plus')}Add capital record</button>`)}
       <div class="metric-grid">${makeMetric('Capital introduced',money(sumType('Capital introduced')),'Owner funds added','bank')}${makeMetric('Loans received',money(sumType('Loan received')),'Borrowed funds recorded','wallet')}${makeMetric('Asset purchases',money(sumType('Asset purchase')),'Major farm investments','boxes')}${makeMetric('Withdrawals & repayments',money(sumType('Owner withdrawal')+sumType('Loan repayment')),'Money leaving the capital ledger','trend')}</div>
-      <div class="info-banner" style="margin-bottom:15px">${icon('info')}<p><strong>Why this is separate:</strong> buying a tractor or making an owner capital contribution is not the same as buying fertiliser or paying workers. Keep capital movements here. Operating costs stay in Expenses, so the profit calculation is not distorted by treating a long-term asset purchase as an ordinary production cost.</p></div>
-      <section class="panel-card"><div class="panel-heading"><div><h3>Capital and asset register</h3><p>Contributions, financing, major assets, withdrawals and repayments</p></div><button class="secondary-button" data-export="capitalEntries" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','DESCRIPTION / TYPE','LOCATION','AMOUNT','ACTIONS'],rows,'') : emptyState('No capital records yet','Add a real owner contribution, loan or major asset purchase when it occurs. No starting capital has been assumed.','Add first capital record','capital','bank')}</section>`;
+      <section class="panel-card"><div class="panel-heading"><div><h3>Capital and asset register</h3><p>Contributions, financing, major assets, withdrawals and repayments</p></div><button class="secondary-button" data-export="capitalEntries" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','DESCRIPTION / TYPE','LOCATION','AMOUNT','ACTIONS'],rows,'') : emptyState('No capital records yet','Add a real owner contribution, loan or major asset purchase when it occurs.','Add first capital record','capital','bank')}</section>`;
   }
 
   function renderProduction() {
@@ -394,9 +493,9 @@
     const rows = list.map(p => `<tr><td>${shortDate(p.date)}</td><td><strong>${esc(enterpriseName(p.enterpriseType, p.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(p.enterpriseType || 'Enterprise')}</div></td><td>${esc(siteName(p.siteId))}</td><td><strong>${displayWeight(p.quantityKg)}</strong></td><td>${displayWeight(p.lossKg || 0)}</td><td>${esc(p.notes || '—')}</td><td><button class="inline-link" data-edit-record="production" data-record-id="${p.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="production" data-record-id="${p.id}" type="button">Delete</button></td></tr>`);
     const produced = list.reduce((s,p) => s + Number(p.quantityKg || 0), 0);
     const losses = list.reduce((s,p) => s + Number(p.lossKg || 0), 0);
-    return `${pageIntro('PHYSICAL OUTPUT', 'Production & harvest', 'Record the quantity harvested or produced, including losses where they are known. Crop harvests and livestock products can be linked to the relevant enterprise.', `<button class="primary-button" data-open-form="production" type="button">${icon('plus')}Record production</button>`)}
+    return `${pageIntro('PHYSICAL OUTPUT', 'Production & harvest', 'Record the quantity harvested or produced, including losses where they are known.', `<button class="primary-button" data-open-form="production" type="button">${icon('plus')}Record production</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('Recorded output', displayWeight(produced), `${list.length} production record${list.length === 1 ? '' : 's'}`, 'wheat')}${makeMetric('Recorded losses', displayWeight(losses), 'Spoilage / damaged output logged', 'alert')}</div>
-      <section class="panel-card"><div class="panel-heading"><div><h3>Production register</h3><p>Harvests and weight-based livestock products</p></div><button class="secondary-button" data-export="production" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','ENTERPRISE','LOCATION','PRODUCED','LOSSES','NOTES','ACTIONS'], rows, '') : emptyState('No production recorded', 'Add a harvest or product output after it has been measured. Use kilograms or tonnes for the quantity.', 'Add production record', 'production', 'wheat')}</section>`;
+      <section class="panel-card"><div class="panel-heading"><div><h3>Production register</h3><p>Harvests and weight-based livestock products</p></div><button class="secondary-button" data-export="production" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','ENTERPRISE','LOCATION','PRODUCED','LOSSES','NOTES','ACTIONS'], rows, '') : emptyState('No production recorded', 'Add a harvest or product output after it has been measured.', 'Add production record', 'production', 'wheat')}</section>`;
   }
 
   function renderSales() {
@@ -404,18 +503,18 @@
     const rows = list.map(s => `<tr><td>${shortDate(s.date)}</td><td><strong>${esc(enterpriseName(s.enterpriseType, s.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(s.customer || 'Customer not recorded')}</div></td><td>${displayWeight(s.quantityKg)}</td><td>${money(s.pricePerKgKes)} / kg</td><td><strong>${money(s.amountKes)}</strong></td><td><span class="status-pill ${s.paymentStatus === 'Paid' ? 'neutral' : 'warning'}">${esc(s.paymentStatus)}</span></td><td><button class="inline-link" data-edit-record="sale" data-record-id="${s.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="sale" data-record-id="${s.id}" type="button">Delete</button></td></tr>`);
     const revenue = list.reduce((s,x) => s + Number(x.amountKes || 0), 0);
     const receivable = list.filter(x => x.paymentStatus !== 'Paid').reduce((s,x) => s + Number(x.amountKes || 0), 0);
-    return `${pageIntro('MONEY EARNED', 'Sales & revenue', 'Record what was actually sold, the quantity, price and payment status. Harvest totals are not automatically treated as revenue; a sale must be recorded separately.', `<button class="primary-button" data-open-form="sale" type="button">${icon('plus')}Record sale</button>`)}
+    return `${pageIntro('MONEY EARNED', 'Sales & revenue', 'Record what was actually sold, the quantity, price and payment status.', `<button class="primary-button" data-open-form="sale" type="button">${icon('plus')}Record sale</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('Recorded sales revenue', money(revenue), `${list.length} sale record${list.length === 1 ? '' : 's'}`, 'trend')}${makeMetric('Unpaid / partial sales', money(receivable), 'Recorded amounts not marked paid', 'receipt')}</div>
-      <section class="panel-card"><div class="panel-heading"><div><h3>Sales register</h3><p>Sales revenue is calculated from quantity × price per kilogram.</p></div><button class="secondary-button" data-export="sales" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','ENTERPRISE / CUSTOMER','QUANTITY','PRICE','SALE VALUE','PAYMENT','ACTIONS'], rows, '') : emptyState('No sales recorded', 'Enter a sale when produce or livestock products are sold. The app calculates the sale value from the weight and price you provide.', 'Record first sale', 'sale', 'receipt')}</section>`;
+      <section class="panel-card"><div class="panel-heading"><div><h3>Sales register</h3><p>Sales revenue = quantity × price per kilogram</p></div><button class="secondary-button" data-export="sales" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','ENTERPRISE / CUSTOMER','QUANTITY','PRICE','SALE VALUE','PAYMENT','ACTIONS'], rows, '') : emptyState('No sales recorded', 'Enter a sale when produce or livestock products are sold.', 'Record first sale', 'sale', 'receipt')}</section>`;
   }
 
   function renderWork() {
     const list = [...state.data.workLogs].sort((a,b) => b.date.localeCompare(a.date));
     const rows = list.map(w => `<tr><td>${shortDate(w.date)}</td><td><strong>${esc(w.task)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(enterpriseName(w.enterpriseType, w.enterpriseId))}</div></td><td>${esc(siteName(w.siteId))}</td><td>${number(w.people || 0)} people</td><td>${number(w.hours || 0)} hours</td><td>${esc(w.equipment || '—')}</td><td><button class="inline-link" data-edit-record="work" data-record-id="${w.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="work" data-record-id="${w.id}" type="button">Delete</button></td></tr>`);
     const hours = list.reduce((s,w) => s + Number(w.hours || 0), 0);
-    return `${pageIntro('OPERATIONS', 'Work & equipment', 'Record work completed, people involved, hours spent and equipment used. Record the actual labour, fuel and repair costs in Expenses so they feed into financial analysis only once.', `<button class="primary-button" data-open-form="work" type="button">${icon('plus')}Add work record</button>`)}
+    return `${pageIntro('OPERATIONS', 'Work & equipment', 'Record work completed, people involved, hours spent and equipment used.', `<button class="primary-button" data-open-form="work" type="button">${icon('plus')}Add work record</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('Work records', number(list.length), 'Tasks recorded', 'clipboard')}${makeMetric('Recorded work time', `${number(hours)} hours`, 'Total hours entered', 'clock')}</div>
-      <section class="panel-card"><div class="panel-heading"><div><h3>Work register</h3><p>Labour and equipment activity notes</p></div><button class="secondary-button" data-export="workLogs" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','TASK / ENTERPRISE','LOCATION','PEOPLE','HOURS','EQUIPMENT','ACTIONS'], rows, '') : emptyState('No work records yet', 'Capture tasks such as land preparation, weeding, spraying, feeding or harvesting. Financial costs should be entered separately under Expenses.', 'Add a work record', 'work', 'clipboard')}</section>`;
+      <section class="panel-card"><div class="panel-heading"><div><h3>Work register</h3><p>Labour and equipment activity notes</p></div><button class="secondary-button" data-export="workLogs" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','TASK / ENTERPRISE','LOCATION','PEOPLE','HOURS','EQUIPMENT','ACTIONS'], rows, '') : emptyState('No work records yet', 'Capture tasks such as land preparation, weeding, spraying, feeding or harvesting.', 'Add a work record', 'work', 'clipboard')}</section>`;
   }
 
   function renderAnalytics() {
@@ -427,21 +526,20 @@
       return { ...ent, revenue, cost, result: revenue - cost };
     });
     const unassignedCost = recordsInPeriod(state.data.expenses).filter(e => !e.enterpriseId).reduce((sum,e) => sum + Number(e.amountKes || 0), 0);
-    return `${pageIntro('FINANCIAL INTELLIGENCE', 'Farm analytics', 'Explore how recorded revenue, expenses and production change over time. Assign direct costs to an enterprise to compare crops and livestock more accurately.', `${siteFilterSelect('analyticsSite')}<select class="filter-select" id="analyticsPeriod"><option value="30d" ${selectedPeriod === '30d' ? 'selected' : ''}>Last 30 days</option><option value="90d" ${selectedPeriod === '90d' ? 'selected' : ''}>Last 90 days</option><option value="12m" ${selectedPeriod === '12m' ? 'selected' : ''}>Last 12 months</option><option value="all" ${selectedPeriod === 'all' ? 'selected' : ''}>All records</option></select>`)}
+    return `${pageIntro('FINANCIAL INTELLIGENCE', 'Farm analytics', 'Explore how recorded revenue, expenses and production change over time.', `${siteFilterSelect('analyticsSite')}<select class="filter-select" id="analyticsPeriod"><option value="30d" ${selectedPeriod === '30d' ? 'selected' : ''}>Last 30 days</option><option value="90d" ${selectedPeriod === '90d' ? 'selected' : ''}>Last 90 days</option><option value="12m" ${selectedPeriod === '12m' ? 'selected' : ''}>Last 12 months</option><option value="all" ${selectedPeriod === 'all' ? 'selected' : ''}>All records</option></select>`)}
       <div class="metric-grid">${makeMetric('Revenue', money(totals.revenue), periodLabel(), 'trend')}${makeMetric('Expenses', money(totals.expenses), periodLabel(), 'wallet')}${makeMetric('Recorded result', money(totals.profit), 'Revenue less recorded expenses', 'circleDollar')}${makeMetric('Net margin on recorded costs', `${number(totals.margin)}%`, totals.revenue ? 'Based on all expenses entered' : 'Appears when sales are recorded', 'chart')}</div>
       <div class="dashboard-grid">
         <section class="panel-card"><div class="panel-heading"><div><h3>Revenue and expenses trend</h3><p>Compare money earned with money spent</p></div><div class="chart-controls" id="analyticsChartControls"><button data-chart-mode="line" class="${chartMode === 'line' ? 'is-selected' : ''}" type="button">Line</button><button data-chart-mode="bar" class="${chartMode === 'bar' ? 'is-selected' : ''}" type="button">Bar</button></div></div><div class="chart-wrap"><canvas id="analyticsTrend" class="chart-canvas" aria-label="Revenue and expenses trend chart"></canvas><div id="analyticsTrendEmpty" class="chart-empty is-hidden"></div></div></section>
         <section class="panel-card"><div class="panel-heading"><div><h3>Where the money goes</h3><p>Expense totals by category</p></div></div><div id="costBreakdown">${costsByCategory.length ? `<div class="cost-bars">${costsByCategory.slice(0,7).map(([name,value]) => `<div class="cost-row"><div><span>${esc(name)}</span><b>${money(value)}</b></div><div class="cost-track"><i style="width:${(value / costsByCategory[0][1] * 100).toFixed(1)}%"></i></div></div>`).join('')}</div>` : emptyState('No expense analysis yet', 'Record expenses to see which categories account for the largest share of farm spending.', 'Record an expense', 'expense', 'wallet')}</div></section>
       </div>
       <section class="panel-card"><div class="panel-heading"><div><h3>Enterprise performance</h3><p>Only costs directly assigned to each crop or animal group appear against that enterprise.</p></div></div>${enterpriseStats.length ? tableShell(['ENTERPRISE','TYPE','SALES REVENUE','ASSIGNED COSTS','RECORDED RESULT'], enterpriseStats.map(x => `<tr><td><strong>${esc(x.name)}</strong></td><td>${x.type}</td><td>${money(x.revenue)}</td><td>${money(x.cost)}</td><td><strong>${money(x.result)}</strong></td></tr>`), '') : emptyState('No enterprises to compare', 'Register a crop or livestock group, then assign related sales and expenses to it.', 'Register crop', 'crop', 'chart')}
-        ${unassignedCost > 0 ? `<p class="form-hint" style="margin-top:12px">${money(unassignedCost)} in expenses are not assigned to an enterprise. These are included in the overall farm result but not distributed across individual crops or livestock groups.</p>` : ''}</section>
-      <div class="info-banner" style="margin-top:15px">${icon('info')}<p><strong>Read the result correctly.</strong> This prototype calculates revenue minus the expense records entered. A true net profit margin requires all relevant operating and overhead costs to be recorded. Shared costs should be allocated using a consistent basis rather than assigned arbitrarily.</p></div>`;
+        ${unassignedCost > 0 ? `<p class="form-hint" style="margin-top:12px">${money(unassignedCost)} in expenses are not assigned to an enterprise.</p>` : ''}</section>`;
   }
 
   function renderReports() {
     const totals = calculateTotals();
-    return `${pageIntro('MANAGEMENT REPORTING', 'Reports', 'Create a clear view of farm performance for a selected period. Export the underlying records as CSV or print this report to save it as a PDF.', `${siteFilterSelect('reportsSite')}<select class="filter-select" id="reportsPeriod"><option value="30d" ${selectedPeriod === '30d' ? 'selected' : ''}>Last 30 days</option><option value="90d" ${selectedPeriod === '90d' ? 'selected' : ''}>Last 90 days</option><option value="12m" ${selectedPeriod === '12m' ? 'selected' : ''}>Last 12 months</option><option value="all" ${selectedPeriod === 'all' ? 'selected' : ''}>All records</option></select><button class="secondary-button" data-print type="button">${icon('printer')}Print / save PDF</button>`)}
-      <section class="panel-card" style="margin-bottom:15px"><div class="panel-heading"><div><h3>Farm financial summary</h3><p>${periodLabel()} · Generated ${new Date().toLocaleDateString('en-KE')}</p></div><span class="status-pill neutral">Preview report</span></div><div class="metric-grid">${makeMetric('Revenue', money(totals.revenue), 'Recorded sales', 'trend')}${makeMetric('Expenses', money(totals.expenses), 'Recorded expenditure', 'wallet')}${makeMetric('Profit / loss', money(totals.profit), 'Revenue less recorded costs', 'circleDollar')}${makeMetric('Profit margin', `${number(totals.margin)}%`, 'Net result ÷ revenue', 'chart')}</div><div class="info-banner">${icon('info')}<p>This report is based only on the records currently saved in this workspace. An empty category does not mean that no costs or activities occurred.</p></div></section>
+    return `${pageIntro('MANAGEMENT REPORTING', 'Reports', 'Create a clear view of farm performance for a selected period.', `${siteFilterSelect('reportsSite')}<select class="filter-select" id="reportsPeriod"><option value="30d" ${selectedPeriod === '30d' ? 'selected' : ''}>Last 30 days</option><option value="90d" ${selectedPeriod === '90d' ? 'selected' : ''}>Last 90 days</option><option value="12m" ${selectedPeriod === '12m' ? 'selected' : ''}>Last 12 months</option><option value="all" ${selectedPeriod === 'all' ? 'selected' : ''}>All records</option></select><button class="secondary-button" data-print type="button">${icon('printer')}Print / save PDF</button>`)}
+      <section class="panel-card" style="margin-bottom:15px"><div class="panel-heading"><div><h3>Farm financial summary</h3><p>${periodLabel()} · Generated ${new Date().toLocaleDateString('en-KE')}</p></div><span class="status-pill neutral">Preview report</span></div><div class="metric-grid">${makeMetric('Revenue', money(totals.revenue), 'Recorded sales', 'trend')}${makeMetric('Expenses', money(totals.expenses), 'Recorded expenditure', 'wallet')}${makeMetric('Profit / loss', money(totals.profit), 'Revenue less recorded costs', 'circleDollar')}${makeMetric('Profit margin', `${number(totals.margin)}%`, 'Net result ÷ revenue', 'chart')}</div></section>
       <section class="panel-card"><div class="panel-heading"><div><h3>Export records</h3><p>Download a CSV file that can be opened in Excel or Google Sheets.</p></div></div><div class="quick-actions-grid">
         ${exportCard('Expenses', 'Expense register', 'wallet', 'expenses')}${exportCard('Capital', 'Funding and asset records', 'bank', 'capitalEntries')}${exportCard('Sales', 'Sales and revenue', 'receipt', 'sales')}${exportCard('Production', 'Harvest and output', 'wheat', 'production')}${exportCard('Inventory', 'Stock and balances', 'boxes', 'inventory')}${exportCard('Crop register', 'Registered crops', 'sprout', 'crops')}${exportCard('Livestock register', 'Animal groups', 'cow', 'livestockGroups')}${exportCard('Work records', 'Tasks and labour hours', 'clipboard', 'workLogs')}${exportCard('All workspace data', 'All current records', 'download', 'all')}
       </div></section>`;
@@ -450,658 +548,384 @@
     return `<button class="quick-action-card" data-export="${key}" type="button"><span class="quick-action-icon">${icon(iconName)}</span><span style="flex:1"><b>${title}</b><small>${sub}</small></span><span style="color:var(--muted-2)">${icon('download')}</span></button>`;
   }
 
+  /* RECONSTRUCTED: settings section */
   function renderSettings() {
     const backendReady = Boolean(window.MugambiBackend?.ready);
-    return `${pageIntro('WORKSPACE PREFERENCES', 'Settings', 'Control the appearance, measurement display and data options for this owner workspace. The front-end preview stores data only in this browser until the backend is connected.', '')}
+    return `${pageIntro('WORKSPACE PREFERENCES', 'Settings', 'Control the appearance, measurement display and data options for this owner workspace.', '')}
       <div class="settings-grid">
-        <section class="panel-card"><div class="panel-heading"><div><h3>Preferences</h3><p>Adjust how the workspace appears.</p></div></div>
-          <div class="setting-row"><div><strong>Dark mode</strong><p>Use deep jungle-green surfaces with a muted work canvas.</p></div><button class="toggle ${state.preferences.theme === 'dark' ? 'is-on' : ''}" data-toggle-theme type="button" aria-label="Toggle dark mode" aria-pressed="${state.preferences.theme === 'dark'}"></button></div>
-          <div class="setting-row"><div><strong>Weight display</strong><p>Stored quantities are standardised to kilograms. Choose how weights appear on screen.</p></div><select class="filter-select" id="massUnitSelect"><option value="kg" ${state.preferences.displayMassUnit === 'kg' ? 'selected' : ''}>Kilograms (kg)</option><option value="t" ${state.preferences.displayMassUnit === 't' ? 'selected' : ''}>Tonnes (t)</option></select></div>
-          <div class="setting-row"><div><strong>Currency</strong><p>Financial figures in this first version use Kenyan shillings.</p></div><span class="status-pill neutral">KES</span></div>
-          <div class="setting-row"><div><strong>Guided introduction</strong><p>Replay the walkthrough that introduces the main areas.</p></div><button class="secondary-button" data-action="replay-tour" type="button">Replay guide</button></div>
+        <section class="panel-card">
+          <div class="panel-heading"><div><h3>Appearance</h3><p>Adjust the display of the workspace.</p></div></div>
+          <div class="setting-row"><div><strong>Dark mode</strong><p>Switch to a darker, low-glare colour scheme.</p></div>
+            <button class="toggle ${state.preferences.theme === 'dark' ? 'is-on' : ''}" data-toggle-theme type="button" aria-label="Toggle dark mode"></button></div>
+          <div class="setting-row"><div><strong>Display mass in tonnes</strong><p>Show production and stock quantities in tonnes instead of kilograms.</p></div>
+            <button class="toggle ${state.preferences.displayMassUnit === 't' ? 'is-on' : ''}" data-toggle-mass type="button" aria-label="Toggle tonnes"></button></div>
         </section>
-        <section class="panel-card"><div class="panel-heading"><div><h3>System connection</h3><p>Backend integration hand-off.</p></div><span class="status-pill ${backendReady ? '' : 'warning'}">${backendReady ? 'Connected' : 'Front-end preview'}</span></div>
-          <div class="setting-row"><div><strong>Firebase / Render data layer</strong><p>${backendReady ? 'A backend adapter has been detected.' : 'Not connected yet. The UI currently saves records locally in this browser.'}</p></div>${icon(backendReady ? 'check' : 'info')}</div>
-          <div class="setting-row"><div><strong>Owner authentication</strong><p>Firebase Authentication should verify the owner before cloud data is loaded.</p></div><span class="status-pill neutral">Backend task</span></div>
-          <div class="setting-row"><div><strong>Cloud data deletion</strong><p>Production reset must call a secure, authenticated backend deletion function.</p></div><span class="status-pill neutral">Backend task</span></div>
-          <p class="form-hint">Do not place Firebase Admin credentials or privileged deletion keys in browser JavaScript.</p>
+        <section class="panel-card">
+          <div class="panel-heading"><div><h3>Cloud storage</h3><p>Where your farm data is stored.</p></div></div>
+          <div class="setting-row"><div><strong>Supabase</strong><p>${backendReady ? 'Connected. Records are backed up to your private cloud account.' : 'Not connected.'}</p></div>
+            <span class="status-pill ${backendReady ? '' : 'warning'}">${backendReady ? 'Connected' : 'Local only'}</span></div>
+          <div class="setting-row"><div><strong>Sign out</strong><p>End your session on this device.</p></div>
+            <button class="secondary-button" data-signout type="button">Sign out</button></div>
         </section>
-      </div>
-      <section class="panel-card danger-zone" style="margin-top:15px"><div class="panel-heading"><div><h3>Reset workspace</h3><p>Clear all records and return this app to its brand-new state.</p></div>${icon('trash')}</div><div class="setting-row"><div><strong>Erase all workspace data</strong><p>Removes locations, crops, livestock groups, stock, expenses, capital and asset records, production, sales, work records and saved preferences from this browser. The guided tour will be shown again.</p></div><button class="danger-button" data-action="reset" type="button">Reset all data</button></div><p class="form-hint">In the front-end preview this clears local browser data. Once cloud storage is connected, the backend developer must also implement the secure cloud deletion hook described in the project README.</p></section>`;
-  }
-
-  function renderPage(page) {
-    const root = $('#pageContent');
-    const renderers = {
-      dashboard: renderDashboard, locations: renderLocations, crops: renderCrops, livestock: renderLivestock,
-      inventory: renderInventory, expenses: renderExpenses, capital: renderCapital, production: renderProduction, sales: renderSales,
-      work: renderWork, analytics: renderAnalytics, reports: renderReports, settings: renderSettings
-    };
-    root.innerHTML = renderers[page] ? renderers[page]() : renderDashboard();
-    if (page === 'dashboard') drawTrendChart('overviewTrend', 'overviewTrendEmpty', 'line');
-    if (page === 'analytics') {
-      drawTrendChart('analyticsTrend', 'analyticsTrendEmpty', chartMode);
-      drawCostBars();
-    }
-    if (page === 'settings') applyTheme();
-    refreshNotifications();
-  }
-
-  function drawTrendChart(canvasId, emptyId, mode = 'line') {
-    const canvas = $(`#${canvasId}`);
-    const empty = $(`#${emptyId}`);
-    if (!canvas) return;
-    const { labels, revenue, expenses } = monthlySeries();
-    const hasValues = revenue.some(v => v > 0) || expenses.some(v => v > 0);
-    if (!hasValues) {
-      canvas.style.display = 'none';
-      empty.classList.remove('is-hidden');
-      empty.innerHTML = `<div class="chart-empty-inner"><span class="chart-empty-icon">${icon('chart')}</span><strong>No financial trend to display</strong><p>Once sales and expenses are recorded, this graph will show the actual figures. No sample data is being used.</p></div>`;
-      return;
-    }
-    canvas.style.display = 'block';
-    empty.classList.add('is-hidden');
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
-    canvas.width = Math.max(320, rect.width) * dpr;
-    canvas.height = 225 * dpr;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
-    const w = canvas.width / dpr, h = canvas.height / dpr;
-    const styles = getComputedStyle(document.body);
-    const green = styles.getPropertyValue('--green-700').trim() || '#2d7957';
-    const gold = '#c9a36c';
-    const grid = styles.getPropertyValue('--line').trim() || '#e8ede9';
-    const muted = styles.getPropertyValue('--muted-2').trim() || '#96a199';
-    const left = 48, right = 12, top = 14, bottom = 28;
-    const chartW = w - left - right, chartH = h - top - bottom;
-    const maxVal = Math.max(1, ...revenue, ...expenses) * 1.18;
-    ctx.clearRect(0,0,w,h);
-    ctx.font = '9px DM Sans, sans-serif';
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillStyle = muted;
-    for (let i=0;i<=4;i++) {
-      const val = maxVal * i / 4;
-      const y = top + chartH - (i/4)*chartH;
-      ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(w-right,y); ctx.stroke();
-      ctx.fillText(axisMoney(val), left-8, y);
-    }
-    const x = i => left + (labels.length === 1 ? chartW/2 : i * chartW/(labels.length-1));
-    labels.forEach((lab,i) => { ctx.textAlign='center'; ctx.fillStyle=muted; ctx.fillText(lab, x(i), h-11); });
-    if (mode === 'bar') {
-      const step = chartW / labels.length;
-      const bw = Math.min(18, step * .27);
-      labels.forEach((_,i) => {
-        const cx = left + i*step + step/2;
-        const rh = (revenue[i]/maxVal)*chartH, eh = (expenses[i]/maxVal)*chartH;
-        ctx.fillStyle = green; roundedBar(ctx,cx-bw-2,top+chartH-rh,bw,rh,4);
-        ctx.fillStyle = gold; roundedBar(ctx,cx+2,top+chartH-eh,bw,eh,4);
-      });
-    } else {
-      drawLine(revenue, green); drawLine(expenses, gold);
-    }
-    function drawLine(values, color) {
-      ctx.beginPath(); ctx.strokeStyle=color; ctx.lineWidth=2.4; ctx.lineJoin='round'; ctx.lineCap='round';
-      values.forEach((v,i) => { const px=x(i), py=top+chartH-(v/maxVal)*chartH; i===0?ctx.moveTo(px,py):ctx.lineTo(px,py); });
-      ctx.stroke();
-      values.forEach((v,i) => { const px=x(i), py=top+chartH-(v/maxVal)*chartH; ctx.beginPath(); ctx.fillStyle=styles.getPropertyValue('--surface').trim(); ctx.strokeStyle=color; ctx.lineWidth=2; ctx.arc(px,py,3.1,0,Math.PI*2); ctx.fill(); ctx.stroke(); });
-    }
-  }
-  function roundedBar(ctx,x,y,w,h,r) {
-    if (h <= 0) return;
-    const rr = Math.min(r,w/2,h/2);
-    ctx.beginPath(); ctx.moveTo(x+rr,y); ctx.arcTo(x+w,y,x+w,y+h,rr); ctx.arcTo(x+w,y+h,x,y+h,rr); ctx.arcTo(x,y+h,x,y,rr); ctx.arcTo(x,y,x+w,y,rr); ctx.closePath(); ctx.fill();
-  }
-  function axisMoney(n) {
-    if (n >= 1000000) return `${(n/1000000).toFixed(1)}m`;
-    if (n >= 1000) return `${(n/1000).toFixed(0)}k`;
-    return number(n);
-  }
-  function monthlySeries() {
-    const allDates = [...state.data.sales, ...state.data.expenses]
-      .filter(x => selectedSite === 'all' || x.siteId === selectedSite)
-      .map(x => x.date).filter(Boolean).sort();
-    const useYearBuckets = selectedPeriod === 'all' && allDates.length && monthsBetweenOldestAndNow() > 12;
-    const labels = [];
-    const keys = [];
-    if (useYearBuckets) {
-      const firstYear = Number(allDates[0].slice(0,4));
-      const lastYear = new Date().getFullYear();
-      for (let year = firstYear; year <= lastYear; year++) { keys.push(String(year)); labels.push(String(year)); }
-    } else {
-      const months = [];
-      const now = new Date();
-      const count = selectedPeriod === '30d' ? 2 : selectedPeriod === '90d' ? 4 : selectedPeriod === 'all' ? Math.max(6, Math.min(12, monthsBetweenOldestAndNow())) : 12;
-      for (let i=count-1;i>=0;i--) {
-        const d = new Date(now.getFullYear(), now.getMonth()-i, 1);
-        months.push({ key: `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`, label: d.toLocaleDateString('en-KE',{month:'short'}) });
-      }
-      months.forEach(m => { keys.push(m.key); labels.push(m.label); });
-    }
-    const revenue = keys.map(key => state.data.sales.filter(s => (useYearBuckets ? s.date?.slice(0,4) : s.date?.slice(0,7)) === key && dateWithinPeriod(s.date) && (selectedSite === 'all' || s.siteId === selectedSite)).reduce((sum,s) => sum+Number(s.amountKes||0),0));
-    const expenses = keys.map(key => state.data.expenses.filter(s => (useYearBuckets ? s.date?.slice(0,4) : s.date?.slice(0,7)) === key && dateWithinPeriod(s.date) && (selectedSite === 'all' || s.siteId === selectedSite)).reduce((sum,s) => sum+Number(s.amountKes||0),0));
-    return { labels, revenue, expenses };
-  }
-  function monthsBetweenOldestAndNow() {
-    const dates = [...state.data.sales, ...state.data.expenses].map(x=>x.date).filter(Boolean).sort();
-    if (!dates.length) return 6;
-    const first = new Date(`${dates[0]}T00:00:00`); const now = new Date();
-    return Math.max(1, Math.min(12, (now.getFullYear()-first.getFullYear())*12 + now.getMonth()-first.getMonth()+1));
-  }
-  function drawCostBars() {
-    // CSS bars are rendered by renderAnalytics. This method is reserved for a future optional chart adapter.
+      </div>`;
   }
 
   function getNotifications() {
-    const notes = [];
+    const out = [];
     state.data.inventory.forEach(item => {
       const balance = itemBalance(item.id);
-      if (Number(item.reorderKg || 0) > 0 && balance <= Number(item.reorderKg || 0)) notes.push({ id: `stock-${item.id}`, type: 'stock', icon: 'boxes', title: `Low stock: ${item.name}`, body: `${displayWeight(balance)} available · reorder point ${displayWeight(item.reorderKg)}`, action: 'inventory' });
+      if (Number(item.reorderKg || 0) > 0 && balance <= Number(item.reorderKg || 0)) {
+        out.push({ id: `inv_${item.id}`, icon: 'alert', title: `Low stock: ${item.name}`, body: `${displayWeight(balance)} remaining (reorder at ${displayWeight(item.reorderKg)})` });
+      }
     });
-    const dueSales = state.data.sales.filter(x => x.paymentStatus !== 'Paid');
-    if (dueSales.length) notes.push({ id: 'sales-unpaid', type: 'payment', icon: 'receipt', title: `${dueSales.length} sale${dueSales.length===1?'':'s'} not marked fully paid`, body: `Recorded sale value in these entries: ${money(dueSales.reduce((s,x)=>s+Number(x.amountKes||0),0))}`, action: 'sales' });
-    return notes;
+    state.data.sales.filter(s => s.paymentStatus !== 'Paid').forEach(s => {
+      out.push({ id: `sale_${s.id}`, icon: 'receipt', title: `Unpaid sale — ${enterpriseName(s.enterpriseType, s.enterpriseId)}`, body: `${money(s.amountKes)} · ${shortDate(s.date)}` });
+    });
+    return out;
   }
   function refreshNotifications() {
-    const notes = getNotifications();
-    const unread = notes.filter(n => !state.preferences.readNotifications.includes(n.id));
-    const count = $('#notificationCount');
-    if (count) { count.textContent = unread.length > 9 ? '9+' : unread.length; count.classList.toggle('is-hidden', unread.length === 0); }
+    const alerts = getNotifications();
+    const unread = alerts.filter(n => !state.preferences.readNotifications.includes(n.id));
+    const badge = $('#notificationCount');
+    if (badge) {
+      badge.textContent = String(unread.length);
+      badge.classList.toggle('is-hidden', unread.length === 0);
+    }
     const list = $('#notificationList');
-    if (!list) return;
-    $('#notificationSummary').textContent = notes.length ? `${unread.length} unread alert${unread.length===1?'':'s'}` : "You're all caught up.";
-    $('#markAllRead').classList.toggle('is-hidden', unread.length === 0);
-    list.innerHTML = notes.length ? notes.map(n => `<div class="notification-item ${unread.some(u=>u.id===n.id)?'is-unread':''}"><span class="notification-icon ${n.type==='stock'?'warning':''}">${icon(n.icon)}</span><div style="flex:1"><strong>${esc(n.title)}</strong><p>${esc(n.body)}</p><button class="inline-link" data-nav="${n.action}" type="button">Open section →</button></div></div>`).join('') : `<div class="empty-state" style="min-height:230px"><div class="empty-state-icon">${icon('bell')}</div><h3>No notifications</h3><p>Relevant in-app reminders will appear here when your saved records trigger them.</p></div>`;
-  }
-
-  const formDefinitions = {
-    site: { title: 'Add farm location', description: 'Create a location under Mugambi’s ownership.', fields: () => `
-      <div class="form-field full"><label>Location name *</label><input name="name" required maxlength="80" placeholder="Enter the name Mugambi uses" /></div>
-      <div class="form-field"><label>County / region</label><input name="region" maxlength="80" placeholder="e.g. County or area" /></div>
-      <div class="form-field"><label>Area (optional)</label><div class="input-with-unit"><input name="area" type="number" min="0" step="0.01" placeholder="0.00" /><select name="areaUnit"><option value="acres">Acres</option><option value="hectares">Hectares</option></select></div></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional description of this location"></textarea></div>` },
-    crop: { title: 'Register a crop', description: 'Enter a crop Mugambi actually grows. No crop list has been preloaded.', fields: () => `
-      <div class="form-field"><label>Crop name *</label><input name="name" required maxlength="80" placeholder="Enter crop name" /></div>
-      <div class="form-field"><label>Variety</label><input name="variety" maxlength="80" placeholder="Optional variety" /></div>
-      ${siteSelect()}
-      <div class="form-field"><label>Plot / field name</label><input name="plotName" maxlength="80" placeholder="Optional plot reference" /></div>
-      <div class="form-field"><label>Planting date</label><input name="plantedOn" type="date" /></div>
-      <div class="form-field"><label>Status</label><select name="status"><option value="Growing">Growing</option><option value="Harvested">Harvested</option><option value="Resting">Resting</option></select></div>` },
-    livestock: { title: 'Register an animal group', description: 'Add a real livestock group and its current headcount.', fields: () => `
-      <div class="form-field"><label>Group name *</label><input name="name" required maxlength="80" placeholder="e.g. Dairy herd / poultry group" /></div>
-      <div class="form-field"><label>Species *</label><input name="species" required maxlength="60" placeholder="Enter species" /></div>
-      <div class="form-field"><label>Breed (optional)</label><input name="breed" maxlength="60" placeholder="Enter breed if known" /></div>
-      <div class="form-field"><label>Current headcount *</label><input name="headCount" type="number" min="0" step="1" required placeholder="Number of animals" /><small class="form-hint">Animal numbers are counted as head, not kilograms.</small></div>
-      ${siteSelect()}
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional group details"></textarea></div>` },
-    inventory: { title: 'Add stock item', description: 'Create an input or stock item and enter its opening balance.', fields: () => `
-      <div class="form-field"><label>Item name *</label><input name="name" required maxlength="80" placeholder="Enter item name" /></div>
-      <div class="form-field"><label>Category</label><select name="category"><option value="" selected disabled>Select category</option><option value="Seed">Seed</option><option value="Fertiliser">Fertiliser</option><option value="Crop protection">Crop protection</option><option value="Animal feed">Animal feed</option><option value="Veterinary">Veterinary</option><option value="Fuel / equipment input">Fuel / equipment input</option><option value="Other">Other</option></select></div>
-      <div class="form-field"><label>Opening stock</label><div class="input-with-unit"><input name="opening" type="number" min="0" step="0.001" value="0" /><select name="unit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      <div class="form-field"><label>Reorder level</label><div class="input-with-unit"><input name="reorder" type="number" min="0" step="0.001" value="0" /><select name="reorderUnit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      ${siteSelect()}
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional stock details"></textarea></div>` },
-    movement: { title: 'Record stock movement', description: 'Update the physical quantity of an existing stock item.', fields: () => `
-      <div class="form-field full"><label>Stock item *</label><select name="itemId" required>${optionList(state.data.inventory.map(i=>({id:i.id,name:i.name})), 'Select stock item')}</select></div>
-      <div class="form-field"><label>Movement type *</label><select name="type"><option value="received">Received / added</option><option value="used">Used</option><option value="wastage">Wasted / damaged</option></select></div>
-      <div class="form-field"><label>Quantity *</label><div class="input-with-unit"><input name="quantity" type="number" min="0.001" step="0.001" required placeholder="0.00" /><select name="unit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional reason or use details"></textarea></div>
-      <small class="form-hint form-field full">Record the money paid for purchased stock separately in Expenses. A stock movement changes quantity only, so the same purchase is not counted twice.</small>` },
-    expense: { title: 'Record an expense', description: 'Capture money spent by the farm and assign it to an enterprise when possible.', fields: () => `
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field"><label>Expense category *</label><select name="category" required><option value="" selected disabled>Select expense category</option>${CATEGORIES.map(c=>`<option value="${c}">${c}</option>`).join('')}</select></div>
-      <div class="form-field full"><label>Description *</label><input name="description" required maxlength="120" placeholder="What was the money spent on?" /></div>
-      <div class="form-field"><label>Amount (KES) *</label><input name="amountKes" type="number" min="0.01" step="0.01" required placeholder="0.00" /></div>
-      <div class="form-field"><label>Payment status</label><select name="paymentStatus" required><option value="" selected disabled>Choose status</option><option value="Paid">Paid</option><option value="Pending">Pending</option><option value="Partially paid">Partially paid</option></select></div>
-      ${siteSelect()}
-      ${enterpriseSelectFields()}
-      <div class="form-field"><label>Production stage</label><select name="stage"><option value="General">General / overhead</option><option value="Land preparation">Land preparation</option><option value="Planting">Planting</option><option value="Maintenance">Maintenance</option><option value="Harvest">Harvest</option><option value="Post-harvest">Post-harvest</option><option value="Livestock care">Livestock care</option></select></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional reference, supplier or receipt details"></textarea></div>` },
-    capital: { title: 'Add capital record', description: 'Record owner funding, borrowing or a major asset purchase separately from operating expenses.', fields: () => `
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field"><label>Capital movement *</label><select name="type" required><option value="" selected disabled>Choose movement</option><option value="Capital introduced">Capital introduced</option><option value="Loan received">Loan received</option><option value="Asset purchase">Asset purchase</option><option value="Owner withdrawal">Owner withdrawal</option><option value="Loan repayment">Loan repayment</option></select></div>
-      <div class="form-field full"><label>Description *</label><input name="description" required maxlength="120" placeholder="e.g. Owner contribution, tractor purchase, loan received" /></div>
-      <div class="form-field"><label>Amount (KES) *</label><input name="amountKes" type="number" min="0.01" step="0.01" required placeholder="0.00" /></div>
-      ${siteSelect()}
-      <div class="form-field full"><label>Notes / reference</label><textarea name="notes" placeholder="Optional supplier, lender or asset details"></textarea></div>` },
-    production: { title: 'Record production / harvest', description: 'Record measured output and any losses. Weight is stored in kilograms.', fields: () => `
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field"><label>Enterprise type *</label><select name="enterpriseType" class="enterprise-type" required><option value="">Choose type</option><option value="crop">Crop</option><option value="livestock">Livestock</option></select></div>
-      <div class="form-field full"><label>Crop / animal group *</label><select name="enterpriseId" class="enterprise-dependent" required><option value="">Choose an enterprise type first</option></select></div>
-      ${siteSelect()}
-      <div class="form-field"><label>Quantity produced *</label><div class="input-with-unit"><input name="quantity" type="number" min="0.001" step="0.001" required placeholder="0.00" /><select name="unit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      <div class="form-field"><label>Loss / waste quantity</label><div class="input-with-unit"><input name="loss" type="number" min="0" step="0.001" value="0" /><select name="lossUnit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Quality, storage, harvest or production notes"></textarea></div>` },
-    sale: { title: 'Record a sale', description: 'Record what was sold. Revenue is calculated from quantity multiplied by the price per kilogram.', fields: () => `
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field"><label>Enterprise type *</label><select name="enterpriseType" class="enterprise-type" required><option value="">Choose type</option><option value="crop">Crop</option><option value="livestock">Livestock</option></select></div>
-      <div class="form-field full"><label>Crop / animal group *</label><select name="enterpriseId" class="enterprise-dependent" required><option value="">Choose an enterprise type first</option></select></div>
-      ${siteSelect()}
-      <div class="form-field"><label>Quantity sold *</label><div class="input-with-unit"><input name="quantity" type="number" min="0.001" step="0.001" required placeholder="0.00" /><select name="unit"><option value="kg">kg</option><option value="t">t</option></select></div></div>
-      <div class="form-field"><label>Price per kg (KES) *</label><input name="pricePerKgKes" type="number" min="0.01" step="0.01" required placeholder="0.00" /></div>
-      <div class="form-field full"><div class="calculated-box"><span>Calculated sale value</span><strong id="salePreview">KES 0.00</strong></div></div>
-      <div class="form-field"><label>Customer / buyer</label><input name="customer" maxlength="80" placeholder="Optional buyer name" /></div>
-      <div class="form-field"><label>Payment status</label><select name="paymentStatus" required><option value="" selected disabled>Choose status</option><option value="Paid">Paid</option><option value="Pending">Pending</option><option value="Partially paid">Partially paid</option></select></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional sale or delivery details"></textarea></div>` },
-    work: { title: 'Add a work record', description: 'Record activity and time. Enter the money spent on labour or equipment separately in Expenses.', fields: () => `
-      <div class="form-field"><label>Date *</label><input name="date" type="date" required value="${todayISO()}" /></div>
-      <div class="form-field"><label>Task / activity *</label><input name="task" required maxlength="100" placeholder="e.g. Weeding, feeding, spraying" /></div>
-      ${siteSelect()}
-      ${enterpriseSelectFields()}
-      <div class="form-field"><label>People involved</label><input name="people" type="number" min="0" step="1" placeholder="0" /></div>
-      <div class="form-field"><label>Hours worked</label><input name="hours" type="number" min="0" step="0.25" placeholder="0.0" /></div>
-      <div class="form-field full"><label>Equipment used</label><input name="equipment" maxlength="100" placeholder="Optional equipment / machinery" /></div>
-      <div class="form-field full"><label>Notes</label><textarea name="notes" placeholder="Optional work details"></textarea></div>` }
-  };
-
-  const formCollections = { site: 'sites', crop: 'crops', livestock: 'livestockGroups', inventory: 'inventory', expense: 'expenses', capital: 'capitalEntries', production: 'production', sale: 'sales', work: 'workLogs' };
-
-  function openForm(type, itemId = '', editId = '') {
-    if (type === 'quick') return openQuickAdd();
-    const def = formDefinitions[type];
-    if (!def) return;
-    $('#modalRoot').innerHTML = `<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-head"><div><p class="eyebrow">NEW WORKSPACE RECORD</p><h2 id="modalTitle">${editId ? `Edit ${def.title.replace(/^(Add|Register|Record) /, '')}` : def.title}</h2><p>${def.description}</p></div><button class="icon-button" data-close-modal aria-label="Close form" type="button">${icon('close')}</button></div><div class="modal-body"><form id="recordForm" data-form="${type}" data-edit-id="${esc(editId)}"><div class="form-grid">${def.fields()}</div><div id="formError" class="form-error" role="alert"></div><div class="form-footer"><button class="secondary-button" data-close-modal type="button">Cancel</button><button class="primary-button" type="submit">${icon('check')}Save record</button></div></form></div></div>`;
-    if (itemId) {
-      const itemSelect = $('#recordForm [name="itemId"]');
-      if (itemSelect) itemSelect.value = itemId;
+    if (list) {
+      list.innerHTML = alerts.length
+        ? alerts.map(n => `<div class="notification-item ${state.preferences.readNotifications.includes(n.id) ? '' : 'is-unread'}"><span class="notification-icon">${icon(n.icon)}</span><div><strong>${esc(n.title)}</strong><p>${esc(n.body)}</p></div></div>`).join('')
+        : `<div class="empty-state"><div class="empty-state-icon">${icon('check')}</div><h3>You're all caught up</h3><p>No alerts right now.</p></div>`;
     }
-    attachFormDynamicEvents();
-    if (editId) populateEditForm(type, editId);
-    $('#modalRoot input, #modalRoot select, #modalRoot textarea')?.focus();
+    const summary = $('#notificationSummary');
+    if (summary) summary.textContent = alerts.length ? `${alerts.length} alert${alerts.length === 1 ? '' : 's'}` : "You're all caught up.";
   }
 
-  function populateEditForm(type, editId) {
-    const collection = formCollections[type];
-    const record = collection ? getById(state.data[collection], editId) : null;
-    const form = $('#recordForm');
-    if (!record || !form) return;
-    const set = (name, value) => { const field = form.querySelector(`[name="${name}"]`); if (field && value != null) field.value = value; };
-    const setMass = (valueName, unitName, kg) => {
-      const unit = state.preferences.displayMassUnit || 'kg';
-      set(unitName, unit);
-      set(valueName, Number(kg || 0) / MASS_UNITS[unit]);
-    };
-    Object.entries(record).forEach(([key, value]) => {
-      if (['id','createdAt','updatedAt','openingKg','reorderKg','quantityKg','lossKg'].includes(key)) return;
-      if (key === 'siteId' || key === 'enterpriseId') return;
-      set(key, value);
-    });
-    if (type === 'site') set('area', record.area || '');
-    if (type === 'inventory') { setMass('opening','unit',record.openingKg); setMass('reorder','reorderUnit',record.reorderKg); }
-    if (type === 'production') { setMass('quantity','unit',record.quantityKg); setMass('loss','lossUnit',record.lossKg); }
-    if (type === 'sale') setMass('quantity','unit',record.quantityKg);
-    if (record.siteId) set('siteId', record.siteId);
-    const enterpriseType = form.querySelector('[name="enterpriseType"]');
-    if (enterpriseType) {
-      enterpriseType.value = record.enterpriseType || '';
-      enterpriseType.dispatchEvent(new Event('change'));
-      set('enterpriseId', record.enterpriseId || '');
+  function renderTrendChart(canvasId, emptyId) {
+    const canvas = document.getElementById(canvasId);
+    const emptyEl = document.getElementById(emptyId);
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    canvas.width = canvas.offsetWidth * 2;
+    canvas.height = canvas.offsetHeight * 2;
+    const sales = recordsInPeriod(state.data.sales);
+    const expenses = recordsInPeriod(state.data.expenses);
+    if (!sales.length && !expenses.length) {
+      canvas.style.display = 'none';
+      if (emptyEl) { emptyEl.classList.remove('is-hidden'); emptyEl.innerHTML = `<div class="chart-empty-inner"><div class="chart-empty-icon">${icon('chart')}</div><strong>No data yet</strong><p>Record sales and expenses to see the trend here.</p></div>`; }
+      return;
     }
-    const quantityField = form.querySelector('[name="quantity"]');
-    if (quantityField) quantityField.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  function openDeleteModal(type, recordId) {
-    const collection = formCollections[type];
-    const record = collection ? getById(state.data[collection], recordId) : null;
-    if (!record) return;
-    const label = type === 'site' ? 'farm location' : type === 'crop' ? 'crop' : type === 'livestock' ? 'livestock group' : type === 'inventory' ? 'stock item' : type === 'expense' ? 'expense' : type === 'production' ? 'production record' : type === 'sale' ? 'sale' : 'work record';
-    const name = record.name || record.description || record.task || record.category || label;
-    $('#modalRoot').innerHTML = `<div class="modal-card modal-small" role="alertdialog" aria-modal="true" aria-labelledby="deleteTitle"><div class="modal-head"><div><p class="eyebrow" style="color:#b35b5b">DELETE RECORD</p><h2 id="deleteTitle">Delete this ${label}?</h2><p>${esc(name)}</p></div><button class="icon-button" data-close-modal aria-label="Close" type="button">${icon('close')}</button></div><div class="modal-body"><div class="confirm-warning">This removes this record from the workspace. Related financial records will be preserved, but references to the deleted record will be cleared so totals are not erased accidentally.</div><div class="form-footer"><button class="secondary-button" data-close-modal type="button">Cancel</button><button class="danger-button" data-confirm-delete="${type}" data-record-id="${recordId}" type="button">Delete record</button></div></div></div>`;
-  }
-
-  async function deleteRecord(type, recordId) {
-    const collection = formCollections[type];
-    if (!collection) return;
-    if (window.MugambiBackend?.ready) {
-      if (typeof window.MugambiBackend.deleteRecord !== 'function') { toast('Delete unavailable', 'The backend developer still needs to implement deleteRecord().', 'error'); return; }
-      try { await window.MugambiBackend.deleteRecord(collection, recordId); }
-      catch (error) { toast('Delete failed', error.message || 'The backend could not delete this record.', 'error'); return; }
+    canvas.style.display = 'block';
+    if (emptyEl) emptyEl.classList.add('is-hidden');
+    const months = {};
+    const key = d => (d || '').slice(0, 7);
+    sales.forEach(s => { const k = key(s.date); if (k) { months[k] = months[k] || { rev: 0, exp: 0 }; months[k].rev += Number(s.amountKes || 0); } });
+    expenses.forEach(e => { const k = key(e.date); if (k) { months[k] = months[k] || { rev: 0, exp: 0 }; months[k].exp += Number(e.amountKes || 0); } });
+    const labels = Object.keys(months).sort();
+    if (!labels.length) return;
+    const maxV = Math.max(...labels.map(k => Math.max(months[k].rev, months[k].exp)), 1);
+    const w = canvas.width, h = canvas.height;
+    const padL = 60, padR = 20, padT = 20, padB = 40;
+    const chartW = w - padL - padR, chartH = h - padT - padB;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = '#dce5de'; ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const y = padT + (chartH * i / 4);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
     }
-    state.data[collection] = state.data[collection].filter(item => item.id !== recordId);
-    if (type === 'site') {
-      if (selectedSite === recordId) { selectedSite = 'all'; state.preferences.siteFilter = 'all'; }
-      ['crops','livestockGroups','inventory','expenses','production','sales','workLogs'].forEach(key => state.data[key].forEach(item => { if (item.siteId === recordId) item.siteId = ''; }));
-    }
-    if (type === 'crop' || type === 'livestock') {
-      const enterpriseType = type;
-      ['expenses','production','sales','workLogs'].forEach(key => state.data[key].forEach(item => {
-        if (item.enterpriseType === enterpriseType && item.enterpriseId === recordId) { item.enterpriseType = ''; item.enterpriseId = ''; }
-      }));
-    }
-    if (type === 'inventory') state.data.inventoryMovements = state.data.inventoryMovements.filter(m => m.itemId !== recordId);
-    store();
-    $('#modalRoot').innerHTML = '';
-    renderPage(currentPage);
-    toast('Record deleted', 'Related financial and activity records were retained.');
-  }
-
-  function openQuickAdd() {
-    $('#modalRoot').innerHTML = `<div class="modal-card modal-small" role="dialog" aria-modal="true" aria-labelledby="quickAddTitle"><div class="modal-head"><div><p class="eyebrow">QUICK CREATE</p><h2 id="quickAddTitle">What would you like to add?</h2><p>Choose the type of record you want to create.</p></div><button class="icon-button" data-close-modal aria-label="Close" type="button">${icon('close')}</button></div><div class="modal-body"><div class="quick-actions-grid">${[
-      ['Farm location','pin','site'],['Crop','sprout','crop'],['Livestock group','cow','livestock'],['Stock item','boxes','inventory'],['Expense','wallet','expense'],['Capital / asset','bank','capital'],['Production / harvest','wheat','production'],['Sale','receipt','sale'],['Work record','clipboard','work']
-    ].map(([name,ic,type])=>`<button class="quick-action-card" data-open-form="${type}" type="button"><span class="quick-action-icon">${icon(ic)}</span><span><b>${name}</b><small>Create a new record</small></span></button>`).join('')}</div></div></div>`;
-  }
-
-  function attachFormDynamicEvents() {
-    const form = $('#recordForm');
-    if (!form) return;
-    form.querySelectorAll('.enterprise-type').forEach(select => {
-      select.addEventListener('change', () => {
-        const wrapper = form.querySelector('.enterprise-dependent');
-        if (wrapper) populateEnterpriseSelect(wrapper, select.value);
-        else filterEnterpriseOptions(form, select.value);
+    const stepX = chartW / Math.max(labels.length - 1, 1);
+    const drawLine = (color, getter) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath();
+      labels.forEach((k, i) => {
+        const v = getter(months[k]);
+        const x = padL + stepX * i;
+        const y = padT + chartH - (v / maxV) * chartH;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
       });
-      if (select.value) {
-        const wrapper = form.querySelector('.enterprise-dependent');
-        if (wrapper) populateEnterpriseSelect(wrapper, select.value);
-        else filterEnterpriseOptions(form, select.value);
-      }
-    });
-    const qty = form.querySelector('[name="quantity"]');
-    const unit = form.querySelector('[name="unit"]');
-    const price = form.querySelector('[name="pricePerKgKes"]');
-    if (qty && unit && price) {
-      const update = () => {
-        const amount = toKg(qty.value, unit.value) * Number(price.value || 0);
-        $('#salePreview').textContent = money(amount);
-      };
-      qty.addEventListener('input', update); unit.addEventListener('change', update); price.addEventListener('input', update);
-    }
-  }
-  function populateEnterpriseSelect(select, type) {
-    const items = allEnterprises().filter(x => x.type === type);
-    select.innerHTML = items.length ? optionList(items, 'Select enterprise') : '<option value="">No enterprise registered for this type</option>';
-  }
-  function filterEnterpriseOptions(form, type) {
-    const select = form.querySelector('[name="enterpriseId"]');
-    if (!select) return;
-    const current = select.value;
-    const entries = allEnterprises().filter(x => !type || x.type === type);
-    select.innerHTML = `<option value="">${type ? 'No specific enterprise' : 'No specific enterprise'}</option>${entries.map(x=>`<option value="${x.id}" data-type="${x.type}">${esc(x.name)} (${x.type})</option>`).join('')}`;
-    if (entries.some(x=>x.id===current)) select.value = current;
+      ctx.stroke();
+    };
+    drawLine('#2a7455', m => m.rev);
+    drawLine('#c9a36c', m => m.exp);
+    ctx.fillStyle = '#4b5a51'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+    labels.forEach((k, i) => { ctx.fillText(k.slice(5), padL + stepX * i, h - 15); });
   }
 
-  async function saveRecord(type, formData, editId = '') {
-    const d = state.data;
-    const collectionForEdit = formCollections[type];
-    const previous = editId && collectionForEdit ? getById(d[collectionForEdit], editId) : null;
-    const base = { id: editId || uid(), createdAt: previous?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
-    let record, collection;
-    switch (type) {
-      case 'site':
-        record = { ...base, name: formData.get('name').trim(), region: formData.get('region').trim(), area: Number(formData.get('area') || 0), areaUnit: formData.get('areaUnit'), notes: formData.get('notes').trim() }; collection = 'sites'; break;
-      case 'crop':
-        record = { ...base, name: formData.get('name').trim(), variety: formData.get('variety').trim(), siteId: formData.get('siteId'), plotName: formData.get('plotName').trim(), plantedOn: formData.get('plantedOn'), status: formData.get('status') }; collection = 'crops'; break;
-      case 'livestock':
-        record = { ...base, name: formData.get('name').trim(), species: formData.get('species').trim(), breed: formData.get('breed').trim(), headCount: Number(formData.get('headCount')), siteId: formData.get('siteId'), notes: formData.get('notes').trim() }; collection = 'livestockGroups'; break;
-      case 'inventory':
-        record = { ...base, name: formData.get('name').trim(), category: formData.get('category'), openingKg: toKg(formData.get('opening'), formData.get('unit')), reorderKg: toKg(formData.get('reorder'), formData.get('reorderUnit')), siteId: formData.get('siteId'), notes: formData.get('notes').trim() }; collection = 'inventory'; break;
-      case 'movement': {
-        const item = getById(d.inventory, formData.get('itemId'));
-        const qty = toKg(formData.get('quantity'), formData.get('unit'));
-        if (!item) throw new Error('Choose a stock item before recording a movement.');
-        const balance = itemBalance(item.id);
-        if (formData.get('type') !== 'received' && qty > balance) throw new Error(`Only ${displayWeight(balance)} is available. The movement is larger than the current balance.`);
-        record = { ...base, itemId: item.id, type: formData.get('type'), quantityKg: qty, date: formData.get('date'), notes: formData.get('notes').trim() }; collection = 'inventoryMovements'; break;
+  function renderPage(page) {
+    const content = $('#pageContent');
+    if (!content) return;
+    const renders = {
+      dashboard: renderDashboard, locations: renderLocations, crops: renderCrops,
+      livestock: renderLivestock, inventory: renderInventory, expenses: renderExpenses,
+      production: renderProduction, sales: renderSales, work: renderWork,
+      analytics: renderAnalytics, reports: renderReports, capital: renderCapital, settings: renderSettings
+    };
+    content.innerHTML = (renders[page] || renderDashboard)();
+    if (page === 'dashboard') setTimeout(() => renderTrendChart('overviewTrend', 'overviewTrendEmpty'), 50);
+    if (page === 'analytics') setTimeout(() => renderTrendChart('analyticsTrend', 'analyticsTrendEmpty'), 50);
+    refreshNotifications();
+  }
+
+  const FORMS = {
+    site: { title: 'Add farm location', fields: `
+      <div class="form-field full"><label>Location name *</label><input name="name" required /></div>
+      <div class="form-field"><label>Region / county</label><input name="region" /></div>
+      <div class="form-field"><label>Area</label><div class="input-with-unit"><input name="area" type="number" step="0.1" /><select name="areaUnit"><option value="acres">acres</option><option value="hectares">hectares</option></select></div></div>` },
+    crop: { title: 'Register crop', fields: `
+      <div class="form-field full"><label>Crop name *</label><input name="name" required /></div>
+      <div class="form-field"><label>Variety</label><input name="variety" /></div>
+      <div class="form-field"><label>Status</label><select name="status"><option>Growing</option><option>Planted</option><option>Harvested</option></select></div>
+      ${siteSelect('Farm location')}
+      <div class="form-field full"><label>Plot / field</label><input name="plotName" /></div>
+      <div class="form-field full"><label>Planting date</label><input name="plantedOn" type="date" value="${todayISO()}" /></div>` },
+    livestock: { title: 'Register animal group', fields: `
+      <div class="form-field full"><label>Group name *</label><input name="name" required /></div>
+      <div class="form-field"><label>Species</label><input name="species" placeholder="e.g. Cattle, Goat, Chicken" /></div>
+      <div class="form-field"><label>Breed</label><input name="breed" /></div>
+      <div class="form-field"><label>Head count *</label><input name="headCount" type="number" min="0" required /></div>
+      ${siteSelect('Farm location')}` },
+    inventory: { title: 'Add stock item', fields: `
+      <div class="form-field full"><label>Item name *</label><input name="name" required /></div>
+      <div class="form-field"><label>Category</label><input name="category" placeholder="e.g. Fertiliser, Feed" /></div>
+      <div class="form-field"><label>Opening balance (kg)</label><input name="openingKg" type="number" step="0.01" /></div>
+      <div class="form-field"><label>Reorder threshold (kg)</label><input name="reorderKg" type="number" step="0.01" /></div>
+      ${siteSelect('Farm location')}` },
+    movement: { title: 'Stock movement', fields: `
+      <div class="form-field full"><label>Item *</label><select name="itemId" required>${optionList(state.data.inventory, 'Select an item')}</select></div>
+      <div class="form-field"><label>Type</label><select name="type"><option value="received">Received</option><option value="used">Used / wasted</option></select></div>
+      <div class="form-field"><label>Quantity (kg) *</label><input name="quantityKg" type="number" step="0.01" required /></div>
+      <div class="form-field full"><label>Date</label><input name="date" type="date" value="${todayISO()}" /></div>` },
+    expense: { title: 'Record expense', fields: `
+      <div class="form-field"><label>Date *</label><input name="date" type="date" value="${todayISO()}" required /></div>
+      <div class="form-field"><label>Category *</label><select name="category" required>${CATEGORIES.map(c => `<option>${c}</option>`).join('')}</select></div>
+      <div class="form-field full"><label>Description</label><input name="description" /></div>
+      <div class="form-field"><label>Amount (KES) *</label><input name="amountKes" type="number" step="0.01" required /></div>
+      <div class="form-field"><label>Payment status</label><select name="paymentStatus"><option>Paid</option><option>Pending</option><option>Partial</option></select></div>
+      ${siteSelect('Farm location')}
+      ${enterpriseSelectFields()}` },
+    capital: { title: 'Add capital record', fields: `
+      <div class="form-field"><label>Date *</label><input name="date" type="date" value="${todayISO()}" required /></div>
+      <div class="form-field"><label>Type *</label><select name="type" required><option>Capital introduced</option><option>Loan received</option><option>Loan repayment</option><option>Asset purchase</option><option>Owner withdrawal</option></select></div>
+      <div class="form-field full"><label>Description *</label><input name="description" required /></div>
+      <div class="form-field"><label>Amount (KES) *</label><input name="amountKes" type="number" step="0.01" required /></div>
+      ${siteSelect('Farm location')}` },
+    production: { title: 'Record production', fields: `
+      <div class="form-field"><label>Date *</label><input name="date" type="date" value="${todayISO()}" required /></div>
+      <div class="form-field"><label>Quantity (kg) *</label><input name="quantityKg" type="number" step="0.01" required /></div>
+      <div class="form-field"><label>Losses (kg)</label><input name="lossKg" type="number" step="0.01" /></div>
+      ${siteSelect('Farm location')}
+      ${enterpriseSelectFields()}
+      <div class="form-field full"><label>Notes</label><textarea name="notes"></textarea></div>` },
+    sale: { title: 'Record sale', fields: `
+      <div class="form-field"><label>Date *</label><input name="date" type="date" value="${todayISO()}" required /></div>
+      <div class="form-field"><label>Customer</label><input name="customer" /></div>
+      <div class="form-field"><label>Quantity (kg) *</label><input name="quantityKg" type="number" step="0.01" required /></div>
+      <div class="form-field"><label>Price per kg (KES) *</label><input name="pricePerKgKes" type="number" step="0.01" required /></div>
+      <div class="form-field"><label>Payment status</label><select name="paymentStatus"><option>Paid</option><option>Pending</option><option>Partial</option></select></div>
+      ${siteSelect('Farm location')}
+      ${enterpriseSelectFields()}` },
+    work: { title: 'Add work record', fields: `
+      <div class="form-field"><label>Date *</label><input name="date" type="date" value="${todayISO()}" required /></div>
+      <div class="form-field full"><label>Task *</label><input name="task" required /></div>
+      <div class="form-field"><label>People involved</label><input name="people" type="number" min="0" /></div>
+      <div class="form-field"><label>Hours</label><input name="hours" type="number" step="0.1" /></div>
+      <div class="form-field full"><label>Equipment used</label><input name="equipment" /></div>
+      ${siteSelect('Farm location')}
+      ${enterpriseSelectFields()}` }
+  };
+  const COLLECTIONS = { site: 'sites', crop: 'crops', livestock: 'livestockGroups', inventory: 'inventory', movement: 'inventoryMovements', expense: 'expenses', capital: 'capitalEntries', production: 'production', sale: 'sales', work: 'workLogs' };
+
+  function openForm(type, opts = {}) {
+    const form = FORMS[type];
+    if (!form) return;
+    const root = $('#modalRoot');
+    root.innerHTML = `
+      <div class="modal-card"><div class="modal-head"><div><h2>${esc(form.title)}</h2></div><button class="icon-button" data-close-modal type="button">${icon('close')}</button></div>
+      <div class="modal-body"><form id="recordForm" class="form-grid">${form.fields}
+        <div id="formError" class="form-error" style="grid-column:1/-1"></div>
+        <div class="form-footer" style="grid-column:1/-1"><button type="button" class="secondary-button" data-close-modal>Cancel</button><button type="submit" class="primary-button">Save</button></div>
+      </form></div></div>`;
+    root.style.background = 'rgba(15,43,33,.45)';
+    $('#recordForm').onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        saveRecord(type, new FormData(e.target), opts);
+        root.innerHTML = '';
+        root.style.background = 'transparent';
+        store();
+        renderPage(currentPage);
+        toast('Saved', 'Record added successfully.');
+      } catch (err) {
+        const errEl = $('#formError');
+        if (errEl) errEl.textContent = err.message;
       }
-      case 'capital':
-        record = { ...base, date: formData.get('date'), type: formData.get('type'), description: formData.get('description').trim(), amountKes: Number(formData.get('amountKes')), siteId: formData.get('siteId'), notes: formData.get('notes').trim() }; collection = 'capitalEntries'; break;
-      case 'expense': {
-        const entType = formData.get('enterpriseType'), entId = formData.get('enterpriseId');
-        const ent = entType === 'crop' ? getById(d.crops, entId) : entType === 'livestock' ? getById(d.livestockGroups, entId) : null;
-        record = { ...base, date: formData.get('date'), category: formData.get('category'), description: formData.get('description').trim(), amountKes: Number(formData.get('amountKes')), paymentStatus: formData.get('paymentStatus'), siteId: formData.get('siteId') || ent?.siteId || '', enterpriseType: entType, enterpriseId: entId, stage: formData.get('stage'), notes: formData.get('notes').trim() }; collection = 'expenses'; break;
-      }
-      case 'production': {
-        const qty = toKg(formData.get('quantity'), formData.get('unit'));
-        const loss = toKg(formData.get('loss'), formData.get('lossUnit'));
-        if (loss > qty) throw new Error('Loss quantity cannot be greater than the quantity produced.');
-        const ent = formData.get('enterpriseType') === 'crop' ? getById(d.crops, formData.get('enterpriseId')) : getById(d.livestockGroups, formData.get('enterpriseId'));
-        record = { ...base, date: formData.get('date'), enterpriseType: formData.get('enterpriseType'), enterpriseId: formData.get('enterpriseId'), siteId: formData.get('siteId') || ent?.siteId || '', quantityKg: qty, lossKg: loss, notes: formData.get('notes').trim() }; collection = 'production'; break;
-      }
-      case 'sale': {
-        const qty = toKg(formData.get('quantity'), formData.get('unit'));
-        const price = Number(formData.get('pricePerKgKes'));
-        const ent = formData.get('enterpriseType') === 'crop' ? getById(d.crops, formData.get('enterpriseId')) : getById(d.livestockGroups, formData.get('enterpriseId'));
-        record = { ...base, date: formData.get('date'), enterpriseType: formData.get('enterpriseType'), enterpriseId: formData.get('enterpriseId'), siteId: formData.get('siteId') || ent?.siteId || '', quantityKg: qty, pricePerKgKes: price, amountKes: qty * price, customer: formData.get('customer').trim(), paymentStatus: formData.get('paymentStatus'), notes: formData.get('notes').trim() }; collection = 'sales'; break;
-      }
-      case 'work':
-        const entType = formData.get('enterpriseType'), entId = formData.get('enterpriseId');
-        const ent = entType === 'crop' ? getById(d.crops, entId) : entType === 'livestock' ? getById(d.livestockGroups, entId) : null;
-        record = { ...base, date: formData.get('date'), task: formData.get('task').trim(), siteId: formData.get('siteId') || ent?.siteId || '', enterpriseType: entType, enterpriseId: entId, people: Number(formData.get('people') || 0), hours: Number(formData.get('hours') || 0), equipment: formData.get('equipment').trim(), notes: formData.get('notes').trim() }; collection = 'workLogs'; break;
-      default: throw new Error('This record type is not available.');
+    };
+    root.querySelectorAll('[data-close-modal]').forEach(btn => btn.onclick = () => { root.innerHTML = ''; root.style.background = 'transparent'; });
+  }
+
+  function saveRecord(type, fd, opts) {
+    const id = opts.recordId || uid();
+    const now = new Date().toISOString();
+    const v = k => (fd.get(k) || '').toString().trim();
+    const n = k => Number(fd.get(k) || 0);
+    if (type === 'site') {
+      if (!v('name')) throw new Error('Name is required');
+      upsert('sites', { id, name: v('name'), region: v('region'), area: n('area'), areaUnit: v('areaUnit') || 'acres', createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'crop') {
+      if (!v('name')) throw new Error('Crop name is required');
+      upsert('crops', { id, name: v('name'), variety: v('variety'), status: v('status') || 'Growing', siteId: v('siteId'), plotName: v('plotName'), plantedOn: v('plantedOn'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'livestock') {
+      if (!v('name') || !n('headCount')) throw new Error('Name and head count are required');
+      upsert('livestockGroups', { id, name: v('name'), species: v('species'), breed: v('breed'), headCount: n('headCount'), siteId: v('siteId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'inventory') {
+      if (!v('name')) throw new Error('Item name is required');
+      upsert('inventory', { id, name: v('name'), category: v('category'), openingKg: n('openingKg'), reorderKg: n('reorderKg'), siteId: v('siteId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'movement') {
+      if (!v('itemId') || !n('quantityKg')) throw new Error('Item and quantity are required');
+      state.data.inventoryMovements.push({ id, itemId: v('itemId'), type: v('type'), quantityKg: n('quantityKg'), date: v('date'), createdAt: now });
+    } else if (type === 'expense') {
+      if (!n('amountKes')) throw new Error('Amount is required');
+      upsert('expenses', { id, date: v('date'), category: v('category'), description: v('description'), amountKes: n('amountKes'), paymentStatus: v('paymentStatus'), siteId: v('siteId'), enterpriseType: v('enterpriseType'), enterpriseId: v('enterpriseId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'capital') {
+      if (!n('amountKes') || !v('description')) throw new Error('Amount and description are required');
+      upsert('capitalEntries', { id, date: v('date'), type: v('type'), description: v('description'), amountKes: n('amountKes'), siteId: v('siteId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'production') {
+      if (!n('quantityKg')) throw new Error('Quantity is required');
+      upsert('production', { id, date: v('date'), quantityKg: n('quantityKg'), lossKg: n('lossKg'), notes: v('notes'), siteId: v('siteId'), enterpriseType: v('enterpriseType'), enterpriseId: v('enterpriseId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'sale') {
+      if (!n('quantityKg') || !n('pricePerKgKes')) throw new Error('Quantity and price are required');
+      upsert('sales', { id, date: v('date'), customer: v('customer'), quantityKg: n('quantityKg'), pricePerKgKes: n('pricePerKgKes'), amountKes: n('quantityKg') * n('pricePerKgKes'), paymentStatus: v('paymentStatus'), siteId: v('siteId'), enterpriseType: v('enterpriseType'), enterpriseId: v('enterpriseId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
+    } else if (type === 'work') {
+      if (!v('task')) throw new Error('Task is required');
+      upsert('workLogs', { id, date: v('date'), task: v('task'), people: n('people'), hours: n('hours'), equipment: v('equipment'), siteId: v('siteId'), enterpriseType: v('enterpriseType'), enterpriseId: v('enterpriseId'), createdAt: opts.recordId ? undefined : now }, opts.recordId);
     }
-    if (['expenses','capitalEntries'].includes(collection) && record.amountKes <= 0) throw new Error('Enter an amount greater than zero.');
-    if (['production','sales'].includes(collection) && (!record.enterpriseType || !record.enterpriseId || !getById(record.enterpriseType === 'crop' ? d.crops : d.livestockGroups, record.enterpriseId))) throw new Error('Register and select a crop or livestock group first.');
-    const existingIndex = editId ? d[collection].findIndex(item => item.id === editId) : -1;
-    if (editId && existingIndex < 0) throw new Error('This record no longer exists. Refresh and try again.');
-    // BACKEND INTEGRATION POINT: save first so a failed cloud write is not reported as a successful record save.
-    if (window.MugambiBackend?.ready) {
-      if (typeof window.MugambiBackend.saveRecord !== 'function') throw new Error('The backend saveRecord() method has not been implemented.');
-      await window.MugambiBackend.saveRecord(collection, record);
+  }
+  function upsert(collection, record, existingId) {
+    if (existingId) {
+      const idx = state.data[collection].findIndex(x => x.id === existingId);
+      if (idx >= 0) state.data[collection][idx] = { ...state.data[collection][idx], ...record, id: existingId };
+    } else {
+      state.data[collection].push(record);
     }
-    if (editId) d[collection][existingIndex] = { ...d[collection][existingIndex], ...record };
-    else d[collection].push(record);
+  }
+
+  function editRecord(type, id) {
+    const coll = COLLECTIONS[type];
+    const rec = state.data[coll]?.find(x => x.id === id);
+    if (!rec) return;
+    openForm(type, { recordId: id });
+    setTimeout(() => {
+      const form = $('#recordForm');
+      if (!form) return;
+      Object.entries(rec).forEach(([k, v]) => {
+        const field = form.elements[k];
+        if (field && v != null) field.value = v;
+      });
+    }, 20);
+  }
+
+  function deleteRecord(type, id) {
+    const coll = COLLECTIONS[type];
+    if (!confirm('Delete this record? This cannot be undone.')) return;
+    state.data[coll] = state.data[coll].filter(x => x.id !== id);
     store();
-    return { record, collection };
+    renderPage(currentPage);
+    toast('Deleted', 'Record removed.');
   }
 
-  async function submitRecord(form) {
-    const type = form.dataset.form;
-    const submitBtn = form.querySelector('button[type="submit"]');
-    submitBtn.disabled = true;
-    try {
-      const editId = form.dataset.editId || '';
-      await saveRecord(type, new FormData(form), editId);
-      $('#modalRoot').innerHTML = '';
-      const label = ({ site: 'Farm location', crop: 'Crop', livestock: 'Livestock group', inventory: 'Stock item', movement: 'Stock movement', expense: 'Expense', capital: 'Capital record', production: 'Production record', sale: 'Sale', work: 'Work record' })[type] || 'Record';
-      toast(`${label} ${editId ? 'updated' : 'saved'}`, 'Your workspace has been updated.');
-      if (type === 'site') setPage('locations');
-      else if (type === 'crop') setPage('crops');
-      else if (type === 'livestock') setPage('livestock');
-      else if (type === 'inventory' || type === 'movement') setPage('inventory');
-      else if (type === 'expense') setPage('expenses');
-      else if (type === 'capital') setPage('capital');
-      else if (type === 'production') setPage('production');
-      else if (type === 'sale') setPage('sales');
-      else if (type === 'work') setPage('work');
-      refreshNotifications();
-    } catch (error) {
-      $('#formError').textContent = error.message || 'Unable to save this record.';
-      submitBtn.disabled = false;
+  function exportCSV(key) {
+    let rows = [], name = key;
+    if (key === 'all') {
+      rows = [{ section: 'summary', count: Object.keys(state.data).reduce((s,k)=>s+(Array.isArray(state.data[k])?state.data[k].length:0),0) }];
+      name = 'all-workspace';
+    } else {
+      rows = state.data[key] || [];
     }
+    if (!rows.length) { toast('Nothing to export', 'No records to export.', 'error'); return; }
+    const headers = Object.keys(rows[0]);
+    const csv = [headers.join(',')].concat(rows.map(r => headers.map(h => JSON.stringify(r[h] ?? '')).join(','))).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `mugambis-farm-${name}-${todayISO()}.csv`;
+    a.click();
+    toast('Exported', `${rows.length} records saved as CSV.`);
   }
 
-  function openResetModal() {
-    $('#modalRoot').innerHTML = `<div class="modal-card modal-small" role="alertdialog" aria-modal="true" aria-labelledby="resetTitle"><div class="modal-head"><div><p class="eyebrow" style="color:#b35b5b">DESTRUCTIVE ACTION</p><h2 id="resetTitle">Reset all workspace data?</h2><p>This returns the application to its new-user state.</p></div><button class="icon-button" data-close-modal aria-label="Close" type="button">${icon('close')}</button></div><div class="modal-body"><div class="confirm-warning">This action deletes all local locations, crops, livestock groups, stock, stock movements, expenses, capital and asset records, production, sales, work records and preferences. The guided introduction will run again. It cannot be undone.</div><div class="form-field" style="margin-top:16px"><label>Type RESET to confirm *</label><input id="resetConfirmation" autocomplete="off" placeholder="Type RESET" /></div><div id="resetError" class="form-error" role="alert"></div><div class="form-footer"><button class="secondary-button" data-close-modal type="button">Cancel</button><button id="confirmResetButton" class="danger-button" type="button" disabled>Erase all data</button></div></div></div>`;
-    $('#resetConfirmation').addEventListener('input', e => { $('#confirmResetButton').disabled = e.target.value !== 'RESET'; });
-    $('#confirmResetButton').addEventListener('click', performFullReset);
-  }
-  async function performFullReset() {
-    const button = $('#confirmResetButton');
-    button.disabled = true; button.textContent = 'Resetting…';
-    try {
-      // BACKEND INTEGRATION POINT: cloud deletion must be performed by an authenticated server-side function.
-      if (window.MugambiBackend?.ready && typeof window.MugambiBackend.deleteAllWorkspaceData === 'function') {
-        await window.MugambiBackend.deleteAllWorkspaceData();
-      } else if (window.MugambiBackend?.ready) {
-        throw new Error('The cloud reset function has not been implemented. Ask the backend developer to add deleteAllWorkspaceData().');
-      }
-      Object.keys(localStorage).filter(k => k.startsWith(NAMESPACE)).forEach(k => localStorage.removeItem(k));
-      Object.keys(sessionStorage).filter(k => k.startsWith(NAMESPACE)).forEach(k => sessionStorage.removeItem(k));
-      state = { data: emptyData(), preferences: emptyPreferences() };
-      selectedPeriod = '12m'; selectedSite = 'all'; chartMode = 'line';
-      $('#modalRoot').innerHTML = '';
-      applyTheme();
-      setPage('dashboard');
-      refreshNotifications();
-      toast('Workspace reset complete', 'All available workspace data has been cleared. The app is ready for a new setup.');
-      setTimeout(startTour, 450);
-    } catch (error) {
-      $('#resetError').textContent = error.message || 'The reset could not be completed.';
-      button.disabled = false; button.textContent = 'Erase all data';
-    }
-  }
-
-  function exportCSV(collection) {
-    const columns = collection === 'all'
-      ? ['sites','crops','livestockGroups','inventory','inventoryMovements','expenses','capitalEntries','production','sales','workLogs']
-      : [collection];
-    const rows = [];
-    columns.forEach(key => {
-      const data = state.data[key] || [];
-      data.forEach(item => rows.push({ _collection: key, ...item }));
-    });
-    if (!rows.length) { toast('Nothing to export', 'There are no records in this section yet.', 'error'); return; }
-    const headers = Array.from(new Set(rows.flatMap(row => Object.keys(row))));
-    const csv = [headers.join(','), ...rows.map(row => headers.map(h => csvCell(row[h])).join(','))].join('\r\n');
-    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = `mugambis-farm-${collection}-${todayISO()}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-    toast('Export ready', `${rows.length} record${rows.length===1?'':'s'} exported to CSV.`);
-  }
-  function csvCell(value) {
-    const v = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-    return `"${v.replace(/"/g,'""')}"`;
-  }
-
-  const tourSteps = [
-    { title: 'Welcome to Mugambi’s Farm', body: 'This is the main owner workspace. It starts completely empty so Mugambi can enter his real farm information rather than work with sample data.', target: '.topbar-title-wrap' },
-    { title: 'Your navigation menu', body: 'Open the compact menu to move between locations, crops, livestock, expenses, stock, production, sales and reports.', target: '#navToggle' },
-    { title: 'The overview dashboard', body: 'This area summarises recorded revenue, expenses, profit or loss, production and the trend graph. Figures will only appear after records are entered.', target: '[data-tour="financial-chart"]' },
-    { title: 'Quick actions', body: 'Use these shortcuts to create the records Mugambi needs. Start with the current farm location, then register crops and livestock groups.', target: '[data-tour="quick-actions"]' },
-    { title: 'Need a hand?', body: 'Open the menu and use the Need a hand card at the bottom. It can search common tasks, explain where features live and take you to the right form. AI-powered answers can be connected later.', target: '#navToggle' }
+  const TOUR_STEPS = [
+    { title: 'Welcome to Mugambi\'s Farm', body: 'This is your private workspace. Everything you add lives under your account — no one else can see it.' },
+    { title: 'Record as it happens', body: 'Use Quick actions on the dashboard to record expenses, sales and production the same day they occur.' },
+    { title: 'Understand the numbers', body: 'The Analytics page compares revenue against expenses. Enterprise performance shows which crops and groups earn the most.' },
+    { title: 'Back up & export', body: 'Reports → Export records lets you download CSVs. Your data is also saved to Supabase so it survives browser changes.' }
   ];
-  function startTour() {
-    activeTourStep = 0;
-    renderTourStep();
-  }
-  function renderTourStep() {
-    const step = tourSteps[activeTourStep];
-    if (!step) return endTour();
+  function startTour() { activeTourStep = 0; showTourStep(); }
+  function showTourStep() {
+    const step = TOUR_STEPS[activeTourStep];
+    if (!step) { endTour(); return; }
     const root = $('#tourRoot');
-    root.innerHTML = `<div class="tour-backdrop"></div><div class="tour-card" role="dialog" aria-modal="true" aria-label="App orientation"><div class="tour-step">GETTING STARTED · ${activeTourStep+1} OF ${tourSteps.length}</div><h3>${step.title}</h3><p>${step.body}</p><div class="tour-progress">${tourSteps.map((_,i)=>`<i class="${i<=activeTourStep?'is-done':''}"></i>`).join('')}</div><div class="tour-actions"><button class="text-action" data-tour-skip type="button">Skip tour</button><div class="tour-actions-right">${activeTourStep>0?'<button class="secondary-button" data-tour-prev type="button">Back</button>':''}<button class="primary-button" data-tour-next type="button">${activeTourStep===tourSteps.length-1?'Finish':'Next'}</button></div></div></div>`;
+    root.innerHTML = `<div class="tour-backdrop"></div><div class="tour-card"><div class="tour-step">STEP ${activeTourStep + 1} OF ${TOUR_STEPS.length}</div><h3>${step.title}</h3><p>${step.body}</p><div class="tour-progress">${TOUR_STEPS.map((_, i) => `<i class="${i <= activeTourStep ? 'is-done' : ''}"></i>`).join('')}</div><div class="tour-actions"><button class="text-action" data-tour-skip type="button">Skip</button><div class="tour-actions-right"><button class="secondary-button" data-tour-next type="button">${activeTourStep === TOUR_STEPS.length - 1 ? 'Finish' : 'Next'}</button></div></div></div>`;
+    root.querySelector('[data-tour-skip]').onclick = endTour;
+    root.querySelector('[data-tour-next]').onclick = () => { activeTourStep++; showTourStep(); };
   }
   function endTour() {
+    state.preferences.tourSeen = true;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     $('#tourRoot').innerHTML = '';
-    state.preferences.tourSeen = true; store();
   }
 
-  function searchHelp(query) {
-    const q = query.toLowerCase().trim();
-    const actions = [
-      ['Record an expense','Add spending, labour, fuel or farm inputs.','expense','expenses'],
-      ['Track capital','Record owner funding, loans or major asset purchases.','capital','capital'],
-      ['Record a sale','Enter quantity sold, price and payment status.','sale','sales'],
-      ['Register a crop','Create a crop enterprise.','crop','crops'],
-      ['Add livestock','Create an animal group and headcount.','livestock','livestock'],
-      ['Add a location','Set up the current farm or future farm location.','site','locations'],
-      ['Check stock','View inputs and record received or used quantities.','inventory','inventory'],
-      ['Record harvest','Add crop harvest or weight-based livestock production.','production','production'],
-      ['View analytics','Open graphs and enterprise performance.','analytics','analytics'],
-      ['Export records','Open reports to export CSV or print.','reports','reports'],
-      ['Change dark mode','Go to settings and switch the theme.','settings','settings']
-    ];
-    const matched = q ? actions.filter(a => `${a[0]} ${a[1]}`.toLowerCase().includes(q)) : actions.slice(0,4);
-    $('#helpResults').innerHTML = matched.length ? `<p class="helper-section-label">SUGGESTED ACTIONS</p>${matched.map(a=>`<button class="helper-action" data-help-form="${a[2]}" data-help-page="${a[3]}" type="button"><span>${icon(a[2]==='analytics'?'chart':a[2]==='expense'?'wallet':a[2]==='sale'?'receipt':a[2]==='crop'?'sprout':a[2]==='livestock'?'cow':a[2]==='site'?'pin':a[2]==='inventory'?'boxes':a[2]==='production'?'wheat':a[2]==='capital'?'bank':a[2]==='reports'?'file':'settings')}</span><span><b>${a[0]}</b><small>${a[1]}</small></span><span class="helper-arrow">→</span></button>`).join('')}` : `<div class="empty-state" style="min-height:170px"><div class="empty-state-icon">${icon('search')}</div><h3>No matching guide</h3><p>Try a task such as “expense”, “sale”, “stock” or “analytics”.</p></div>`;
-  }
-
-  // Event delegation keeps navigation and forms working after each page render.
-  document.addEventListener('click', event => {
-    const nav = event.target.closest('[data-page], [data-nav]');
-    if (nav) { event.preventDefault(); setPage(nav.dataset.page || nav.dataset.nav); return; }
-    const open = event.target.closest('[data-open-form]');
-    if (open) { event.preventDefault(); const type=open.dataset.openForm; openForm(type, open.dataset.itemId || ''); return; }
-    const action = event.target.closest('[data-action]');
-    if (action) {
-      const act=action.dataset.action;
-      if (act==='reset') openResetModal();
-      if (act==='replay-tour') { endTour(); startTour(); }
-      return;
-    }
-    const closeModal = event.target.closest('[data-close-modal]');
-    if (closeModal) { $('#modalRoot').innerHTML=''; return; }
-    const close = event.target.closest('[data-close-panel]');
-    if (close) { closePanel(close.dataset.closePanel); return; }
-    const panelOpen = event.target.closest('[data-open-panel]');
-    if (panelOpen) { openPanel(panelOpen.dataset.openPanel); return; }
-    const editBtn = event.target.closest('[data-edit-record]');
-    if (editBtn) { openForm(editBtn.dataset.editRecord, '', editBtn.dataset.recordId); return; }
-    const deleteBtn = event.target.closest('[data-delete-record]');
-    if (deleteBtn) { openDeleteModal(deleteBtn.dataset.deleteRecord, deleteBtn.dataset.recordId); return; }
-    const confirmDelete = event.target.closest('[data-confirm-delete]');
-    if (confirmDelete) { deleteRecord(confirmDelete.dataset.confirmDelete, confirmDelete.dataset.recordId); return; }
-    const exportBtn = event.target.closest('[data-export]');
-    if (exportBtn) { exportCSV(exportBtn.dataset.export); return; }
-    const chartBtn = event.target.closest('[data-chart-mode]');
-    if (chartBtn) { chartMode=chartBtn.dataset.chartMode; $$('#analyticsChartControls button').forEach(b=>b.classList.toggle('is-selected',b===chartBtn)); drawTrendChart('analyticsTrend','analyticsTrendEmpty',chartMode); return; }
-    const helpAct = event.target.closest('[data-help-action]');
-    if (helpAct) {
-      const task=helpAct.dataset.helpAction;
-      if(task==='expense') openForm('expense'); else if(task==='sale') openForm('sale'); else if(task==='analytics') { closePanel('help'); setPage('analytics'); } else if(task==='tour') { closePanel('help'); startTour(); }
-      return;
-    }
-    const helpResult = event.target.closest('[data-help-form], [data-help-page]');
-    if (helpResult) {
-      const page=helpResult.dataset.helpPage; const form=helpResult.dataset.helpForm;
-      closePanel('help'); setPage(page); if (form && form!== 'analytics' && form !== 'settings' && form !== 'reports') setTimeout(()=>openForm(form), 120); return;
-    }
-    if (event.target.closest('[data-toggle-theme]')) { state.preferences.theme=state.preferences.theme==='dark'?'light':'dark'; store(); renderPage(currentPage); return; }
-    if (event.target.closest('[data-print]')) { window.print(); return; }
-    if (event.target.closest('[data-tour-next]')) { activeTourStep++; activeTourStep>=tourSteps.length?endTour():renderTourStep(); return; }
-    if (event.target.closest('[data-tour-prev]')) { activeTourStep=Math.max(0,activeTourStep-1); renderTourStep(); return; }
-    if (event.target.closest('[data-tour-skip]')) { endTour(); return; }
-  });
-
-  document.addEventListener('submit', event => {
-    const form = event.target.closest('#recordForm');
-    if (form) { event.preventDefault(); submitRecord(form); }
-  });
-  document.addEventListener('change', event => {
-    if (event.target.id === 'dashboardPeriod' || event.target.id === 'analyticsPeriod' || event.target.id === 'reportsPeriod') {
-      selectedPeriod = event.target.value; state.preferences.period = selectedPeriod; store(); renderPage(currentPage); return;
-    }
-    if (['dashboardSite','analyticsSite','reportsSite'].includes(event.target.id)) {
-      selectedSite = event.target.value; state.preferences.siteFilter = selectedSite; store(); renderPage(currentPage); return;
-    }
-    if (event.target.id === 'massUnitSelect') {
-      state.preferences.displayMassUnit = event.target.value; store(); renderPage(currentPage); return;
+  document.addEventListener('click', (e) => {
+    const target = e.target.closest('[data-nav], [data-open-form], [data-edit-record], [data-delete-record], [data-export], [data-print], [data-toggle-theme], [data-toggle-mass], [data-signout], [data-open-panel], [data-close-panel], [data-help-action]');
+    if (!target) return;
+    if (target.dataset.nav) setPage(target.dataset.nav);
+    if (target.dataset.openForm) openForm(target.dataset.openForm, target.dataset.itemId ? { itemId: target.dataset.itemId } : {});
+    if (target.dataset.editRecord) editRecord(target.dataset.editRecord, target.dataset.recordId);
+    if (target.dataset.deleteRecord) deleteRecord(target.dataset.deleteRecord, target.dataset.recordId);
+    if (target.dataset.export) exportCSV(target.dataset.export);
+    if (target.dataset.print !== undefined) window.print();
+    if (target.dataset.toggleTheme !== undefined) { state.preferences.theme = state.preferences.theme === 'dark' ? 'light' : 'dark'; store(); renderPage(currentPage); }
+    if (target.dataset.toggleMass !== undefined) { state.preferences.displayMassUnit = state.preferences.displayMassUnit === 't' ? 'kg' : 't'; store(); renderPage(currentPage); }
+    if (target.dataset.signout !== undefined && window.MugambiBackend?.signOut) { window.MugambiBackend.signOut().then(() => location.reload()); }
+    if (target.dataset.openPanel) openPanel(target.dataset.openPanel);
+    if (target.dataset.closePanel) closePanel(target.dataset.closePanel);
+    if (target.dataset.helpAction) {
+      const action = target.dataset.helpAction;
+      if (action === 'expense') openForm('expense');
+      if (action === 'sale') openForm('sale');
+      if (action === 'analytics') setPage('analytics');
+      if (action === 'tour') { closePanel('help'); startTour(); }
     }
   });
-  document.addEventListener('input', event => { if (event.target.id === 'helpSearch') searchHelp(event.target.value); });
 
-  $('#navToggle').addEventListener('click', openDrawer);
-  $('#drawerClose').addEventListener('click', closeDrawer);
-  $('#drawerScrim').addEventListener('click', closeDrawer);
-  $('#notificationToggle').addEventListener('click', () => openPanel('notifications'));
-  $('#themeToggle').addEventListener('click', () => { state.preferences.theme=state.preferences.theme==='dark'?'light':'dark'; store(); renderPage(currentPage); });
-  $('#quickAddButton').addEventListener('click', openQuickAdd);
-  $('#drawerHelp').addEventListener('click', () => { closeDrawer(); openPanel('help'); });
-  $('#markAllRead').addEventListener('click', () => { state.preferences.readNotifications=getNotifications().map(n=>n.id); store(); refreshNotifications(); });
-  $('#skipSplash').addEventListener('click', enterWorkspace);
-  $('#footerYear').textContent = new Date().getFullYear();
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML='';
-      closeDrawer(); closePanel('help'); closePanel('notifications');
-      if ($('#tourRoot').innerHTML) endTour();
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'dashboardPeriod' || e.target.id === 'analyticsPeriod' || e.target.id === 'reportsPeriod') {
+      selectedPeriod = e.target.value;
+      state.preferences.period = selectedPeriod;
+      store();
+      renderPage(currentPage);
+    }
+    if (e.target.id === 'dashboardSite' || e.target.id === 'analyticsSite' || e.target.id === 'reportsSite') {
+      selectedSite = e.target.value;
+      state.preferences.siteFilter = selectedSite;
+      store();
+      renderPage(currentPage);
     }
   });
-  window.addEventListener('resize', () => {
-    if (currentPage === 'dashboard') drawTrendChart('overviewTrend','overviewTrendEmpty','line');
-    if (currentPage === 'analytics') drawTrendChart('analyticsTrend','analyticsTrendEmpty',chartMode);
+
+  document.addEventListener('DOMContentLoaded', () => {
+    $('#navToggle')?.addEventListener('click', openDrawer);
+    $('#drawerClose')?.addEventListener('click', closeDrawer);
+    $('#drawerScrim')?.addEventListener('click', closeDrawer);
+    $('#drawerHelp')?.addEventListener('click', () => { closeDrawer(); openPanel('help'); });
+    $('#themeToggle')?.addEventListener('click', () => { state.preferences.theme = state.preferences.theme === 'dark' ? 'light' : 'dark'; store(); renderPage(currentPage); });
+    $('#notificationToggle')?.addEventListener('click', () => openPanel('notifications'));
+    $('#quickAddButton')?.addEventListener('click', () => openForm('expense'));
+    $('#markAllRead')?.addEventListener('click', () => {
+      state.preferences.readNotifications = getNotifications().map(n => n.id);
+      store(); refreshNotifications();
+    });
+    $('#skipSplash')?.addEventListener('click', enterWorkspace);
+    $$('.nav-link[data-page]').forEach(btn => btn.addEventListener('click', () => setPage(btn.dataset.page)));
+    $('#footerYear').textContent = new Date().getFullYear();
+    splashTimer = setTimeout(enterWorkspace, 4000);
   });
 
-  // First-run workspace setup. The splash screen auto-completes after ten seconds.
-  applyTheme();
-  splashTimer = setTimeout(enterWorkspace, 10000);
-  searchHelp('');
-
-  // Expose only a small, explicit API for a developer integrating backend functions or testing the UI.
-  window.MugambiFarmUI = {
-    getState: () => JSON.parse(JSON.stringify(state)),
-    navigate: setPage,
-    openForm,
-    resetLocalWorkspace: () => { Object.keys(localStorage).filter(k=>k.startsWith(NAMESPACE)).forEach(k=>localStorage.removeItem(k)); state={data:emptyData(),preferences:emptyPreferences()}; selectedPeriod='12m'; selectedSite='all'; chartMode='line'; store(); renderPage('dashboard'); },
-    version: '1.0.0-preview'
-  };
 })();
