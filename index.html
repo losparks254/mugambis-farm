@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#174b36" />
+  <meta name="description" content="Mugambi's Farm — a farm management and financial intelligence workspace." />
+  <title>Mugambi's Farm | The Home of Agriculture</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="splashScreen" class="splash-screen" aria-label="Mugambi's Farm loading screen">
+    <div class="splash-orbit splash-orbit-one"></div>
+    <div class="splash-orbit splash-orbit-two"></div>
+    <div class="splash-content">
+      <div class="brand-mark brand-mark-large" aria-hidden="true">
+        <svg viewBox="0 0 64 64" role="img">
+          <path d="M32 52V29" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/>
+          <path d="M32 34C15 34 10 24 10 12c13 0 22 5 22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/>
+          <path d="M32 43c17 0 22-10 22-22-13 0-22 5-22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/>
+          <path d="M16 17c7 4 11 9 16 17M48 28c-7 3-11 8-16 15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity=".7"/>
+        </svg>
+      </div>
+      <p class="splash-eyebrow">A farm management workspace</p>
+      <h1>Mugambi's <span>Farm</span></h1>
+      <p class="splash-tagline">The Home of Agriculture</p>
+      <div class="splash-loader" aria-hidden="true"><span></span></div>
+      <p class="splash-loading-text">Preparing your workspace</p>
+    </div>
+    <button id="skipSplash" class="splash-skip" type="button">Enter workspace <span aria-hidden="true">→</span></button>
+    <div class="splash-footer">GROW WITH CLARITY <span>•</span> MANAGE WITH CONFIDENCE</div>
+  </div>
+
+  <div id="appShell" class="app-shell is-hidden">
+    <div id="drawerScrim" class="drawer-scrim"></div>
+    <aside id="sideDrawer" class="side-drawer" aria-label="Main navigation" aria-hidden="true">
+      <div class="drawer-brand">
+        <div class="brand-mark brand-mark-small" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><path d="M32 52V29" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/><path d="M32 34C15 34 10 24 10 12c13 0 22 5 22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 43c17 0 22-10 22-22-13 0-22 5-22 22Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/></svg>
+        </div>
+        <div><strong>Mugambi's Farm</strong><small>OWNER WORKSPACE</small></div>
+        <button class="icon-button drawer-close" id="drawerClose" aria-label="Close navigation" type="button"></button>
+      </div>
+      <div class="drawer-label">WORKSPACE</div>
+      <nav class="main-nav" id="mainNav">
+        <button class="nav-link is-active" data-page="dashboard" type="button"><span class="nav-icon" data-icon="dashboard"></span><span>Overview</span></button>
+        <button class="nav-link" data-page="locations" type="button"><span class="nav-icon" data-icon="pin"></span><span>Farm locations</span></button>
+        <button class="nav-link" data-page="crops" type="button"><span class="nav-icon" data-icon="sprout"></span><span>Crop management</span></button>
+        <button class="nav-link" data-page="livestock" type="button"><span class="nav-icon" data-icon="cow"></span><span>Livestock</span></button>
+        <button class="nav-link" data-page="inventory" type="button"><span class="nav-icon" data-icon="boxes"></span><span>Inputs &amp; stock</span></button>
+        <button class="nav-link" data-page="expenses" type="button"><span class="nav-icon" data-icon="wallet"></span><span>Expenses</span></button>
+        <button class="nav-link" data-page="capital" type="button"><span class="nav-icon" data-icon="bank"></span><span>Capital &amp; assets</span></button>
+        <button class="nav-link" data-page="production" type="button"><span class="nav-icon" data-icon="wheat"></span><span>Production &amp; harvest</span></button>
+        <button class="nav-link" data-page="sales" type="button"><span class="nav-icon" data-icon="receipt"></span><span>Sales &amp; revenue</span></button>
+        <button class="nav-link" data-page="work" type="button"><span class="nav-icon" data-icon="clipboard"></span><span>Work &amp; equipment</span></button>
+        <button class="nav-link" data-page="analytics" type="button"><span class="nav-icon" data-icon="chart"></span><span>Analytics</span></button>
+        <button class="nav-link" data-page="reports" type="button"><span class="nav-icon" data-icon="file"></span><span>Reports</span></button>
+      </nav>
+      <div class="drawer-bottom">
+        <div class="drawer-help-card">
+          <div class="help-spark">✦</div>
+          <strong>Need a hand?</strong>
+          <p>Find your way around the workspace.</p>
+          <button id="drawerHelp" class="text-action" type="button">Open guide <span>→</span></button>
+        </div>
+        <button class="nav-link settings-link" data-page="settings" type="button"><span class="nav-icon" data-icon="settings"></span><span>Settings</span></button>
+        <div class="drawer-version">MUGAMBI'S FARM <span>•</span> FRONT-END PREVIEW</div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="navToggle" class="icon-button menu-toggle" type="button" aria-label="Open navigation" aria-expanded="false"><span data-icon="menu"></span></button>
+          <div class="topbar-title-wrap">
+            <div class="breadcrumb">MUGAMBI'S FARM <span>/</span> <b id="breadcrumbCurrent">OVERVIEW</b></div>
+            <h1 id="pageTitle">Farm overview</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="workspace-status"><i></i> Owner workspace</span>
+          <button id="notificationToggle" class="icon-button notification-button" type="button" aria-label="Open notifications"><span data-icon="bell"></span><b id="notificationCount" class="notification-count is-hidden">0</b></button>
+          <button id="themeToggle" class="icon-button" type="button" aria-label="Switch theme"><span data-icon="moon"></span></button>
+          <button id="quickAddButton" class="primary-button top-add-button" type="button"><span data-icon="plus"></span><span>New record</span></button>
+        </div>
+      </header>
+
+      <main id="pageContent" class="page-content" tabindex="-1"></main>
+      <footer class="workspace-footer"><span>© <span id="footerYear"></span> Mugambi's Farm</span><span>Clear records. Better decisions.</span></footer>
+    </div>
+  </div>
+
+  <div id="notificationPanel" class="side-panel notification-panel" aria-hidden="true">
+    <div class="panel-header"><div><p class="panel-eyebrow">YOUR WORKSPACE</p><h2>Notifications</h2></div><button class="icon-button" data-close-panel="notifications" aria-label="Close notifications" type="button"><span data-icon="close"></span></button></div>
+    <div class="notification-tools"><span id="notificationSummary">You're all caught up.</span><button id="markAllRead" class="text-action" type="button">Mark all read</button></div>
+    <div id="notificationList" class="notification-list"></div>
+    <div class="panel-note">These are in-app alerts. This workspace does not use the browser's notification pop-ups.</div>
+  </div>
+
+  <div id="helpPanel" class="side-panel help-panel" aria-hidden="true">
+    <div class="panel-header"><div><p class="panel-eyebrow">MUGAMBI'S FARM ASSISTANT</p><h2>Need a hand?</h2></div><button class="icon-button" data-close-panel="help" aria-label="Close help" type="button"><span data-icon="close"></span></button></div>
+    <div class="assistant-intro"><div class="assistant-avatar">✦</div><div><strong>Let's get you where you need to be.</strong><p>I can help you navigate the workspace, find a feature or open a record form.</p></div></div>
+    <label class="field-label" for="helpSearch">What are you trying to do?</label>
+    <div class="assistant-search"><span data-icon="search"></span><input id="helpSearch" type="search" placeholder="Try “record an expense”…" autocomplete="off" /></div>
+    <div id="helpResults" class="help-results">
+      <p class="helper-section-label">QUICK ACTIONS</p>
+      <button class="helper-action" data-help-action="expense" type="button"><span data-icon="wallet"></span><span><b>Record an expense</b><small>Capture money spent by the farm</small></span><span class="helper-arrow">→</span></button>
+      <button class="helper-action" data-help-action="sale" type="button"><span data-icon="receipt"></span><span><b>Record a sale</b><small>Capture sold quantity and revenue</small></span><span class="helper-arrow">→</span></button>
+      <button class="helper-action" data-help-action="analytics" type="button"><span data-icon="chart"></span><span><b>Understand the graphs</b><small>Open your financial analysis</small></span><span class="helper-arrow">→</span></button>
+      <button class="helper-action" data-help-action="tour" type="button"><span data-icon="compass"></span><span><b>Take the app tour</b><small>Get an introduction to the workspace</small></span><span class="helper-arrow">→</span></button>
+      <p class="helper-section-label helper-section-spaced">NAVIGATION HELP</p>
+      <div class="assistant-tip"><b>Quick tip</b><p>Use the menu button in the top-left corner to open the navigation. Every section starts empty until you add your own farm records.</p></div>
+    </div>
+    <div class="assistant-disclaimer">Navigation assistance is built in. AI-powered answers can be connected by the backend developer later.</div>
+  </div>
+
+  <div id="modalRoot" class="modal-root" aria-live="polite"></div>
+  <div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <div id="tourRoot"></div>
+
+  <script src="backend-adapter.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
