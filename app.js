@@ -256,8 +256,11 @@
               style="width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;font-size:14px" />
 
             <label class="field-label" for="authPassword">Password</label>
-            <input id="authPassword" type="password" required minlength="6" autocomplete="current-password"
-              style="width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:10px;margin-bottom:16px;font-size:14px" />
+            <div class="auth-password-field">
+              <input id="authPassword" type="password" required minlength="6" autocomplete="current-password"
+                style="width:100%;min-height:44px;padding:10px 58px 10px 10px;border:1px solid var(--line);border-radius:10px;font-size:14px" />
+              <button id="authPasswordToggle" class="auth-password-toggle" type="button" aria-controls="authPassword" aria-label="Show password" aria-pressed="false">Show</button>
+            </div>
 
             <div id="authError" style="color:var(--danger);font-size:12px;margin-bottom:10px;min-height:16px"></div>
 
@@ -272,7 +275,16 @@
     const errEl = document.getElementById('authError');
     const emailEl = document.getElementById('authEmail');
     const passEl = document.getElementById('authPassword');
+    const passwordToggle = document.getElementById('authPasswordToggle');
     const signInBtn = document.getElementById('authSignInBtn');
+
+    passwordToggle.onclick = () => {
+      const showPassword = passEl.type === 'password';
+      passEl.type = showPassword ? 'text' : 'password';
+      passwordToggle.textContent = showPassword ? 'Hide' : 'Show';
+      passwordToggle.setAttribute('aria-label', `${showPassword ? 'Hide' : 'Show'} password`);
+      passwordToggle.setAttribute('aria-pressed', String(showPassword));
+    };
 
     document.getElementById('authForm').onsubmit = async (e) => {
       e.preventDefault();

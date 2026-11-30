@@ -1,0 +1,27 @@
+{
+  "id": "./",
+  "name": "Mugambi's Farm",
+  "short_name": "Mugambi Farm",
+  "description": "Farm management and financial records for Mugambi's Farm.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#102f24",
+  "theme_color": "#174b36",
+  "orientation": "any",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

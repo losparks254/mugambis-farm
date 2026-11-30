@@ -404,6 +404,10 @@ tbody tr:last-child td { border-bottom: 0; }
 .form-field textarea { min-height: 76px; resize: vertical; line-height: 1.5; }
 .form-field input:focus, .form-field select:focus, .form-field textarea:focus { border-color: #9dbba6; box-shadow: 0 0 0 3px rgba(63,145,108,.09); }
 .form-hint { display: block; margin-top: 5px; color: var(--ink); font-size: 8px; line-height: 1.45; }
+.auth-password-field { position: relative; margin-bottom: 16px; }
+.auth-password-field input { padding-right: 58px !important; }
+.auth-password-toggle { position: absolute; top: 50%; right: 7px; min-width: 48px; min-height: 36px; padding: 0 8px; transform: translateY(-50%); border: 0; border-radius: 8px; color: var(--green-800); background: transparent; font-size: 12px; font-weight: 700; }
+.auth-password-toggle:hover { background: var(--green-50); }
 /* Form text must remain large and clear while users enter records */
 body .form-field label,
 body .field-label,
@@ -654,6 +658,8 @@ body.dark-mode .form-field select:focus,
 body.dark-mode .form-field textarea:focus { border-color: #3f7a5c; }
 body.dark-mode .form-field label { color: #c7d6cc; }
 body.dark-mode .form-hint { color: #a8b9ad; }
+body.dark-mode .auth-password-toggle { color: #b6dfc7; }
+body.dark-mode .auth-password-toggle:hover { background: #254e3a; }
 
 body.dark-mode .calculated-box { border-color: #2f5442; background: #1e4634; }
 body.dark-mode .toggle { background: #35594a; }
