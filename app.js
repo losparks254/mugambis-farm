@@ -157,14 +157,16 @@
     }
   };
 
-  const dateWithinPeriod = date => {
-    if (selectedPeriod === 'all') return true;
-    const d = new Date(`${date}T23:59:59`);
-    const now = new Date();
-    const days = selectedPeriod === '30d' ? 30 : selectedPeriod === '90d' ? 90 : 365;
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1);
-    return d >= start && d <= now;
-  };
+ const dateWithinPeriod = date => {
+  if (selectedPeriod === 'all') return true;
+  if (!date) return false;
+  const days = selectedPeriod === '30d' ? 30 : selectedPeriod === '90d' ? 90 : 365;
+  const now = new Date();
+  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1);
+  const pad = n => String(n).padStart(2, '0');
+  const fmt = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  return date >= fmt(cutoff) && date <= fmt(now);
+};
   const periodLabel = () => ({ '30d': 'Last 30 days', '90d': 'Last 90 days', '12m': 'Last 12 months', all: 'All records' }[selectedPeriod] || 'Last 12 months');
   const recordsInPeriod = (list) => list.filter(r => dateWithinPeriod(r.date || r.createdAt?.slice(0, 10)) && (selectedSite === 'all' || r.siteId === selectedSite));
 
