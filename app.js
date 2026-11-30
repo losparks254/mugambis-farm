@@ -9,10 +9,6 @@
  *   2. supabase-client.js       (creates window.supabaseClient)
  *   3. backend-adapter.js       (creates window.MugambiBackend)
  *   4. app.js                   (this file)
- *
- * NOTE: Sections marked "RECONSTRUCTED" were not present in the original
- * paste (file cut off mid-renderSettings). If your original had custom logic
- * in renderSettings / notifications / tour, merge it back.
  */
 (() => {
   'use strict';
@@ -157,16 +153,16 @@
     }
   };
 
- const dateWithinPeriod = date => {
-  if (selectedPeriod === 'all') return true;
-  if (!date) return false;
-  const days = selectedPeriod === '30d' ? 30 : selectedPeriod === '90d' ? 90 : 365;
-  const now = new Date();
-  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1);
-  const pad = n => String(n).padStart(2, '0');
-  const fmt = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-  return date >= fmt(cutoff) && date <= fmt(now);
-};
+  const dateWithinPeriod = date => {
+    if (selectedPeriod === 'all') return true;
+    if (!date) return false;
+    const days = selectedPeriod === '30d' ? 30 : selectedPeriod === '90d' ? 90 : 365;
+    const now = new Date();
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1);
+    const pad = n => String(n).padStart(2, '0');
+    const fmt = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+    return date >= fmt(cutoff) && date <= fmt(now);
+  };
   const periodLabel = () => ({ '30d': 'Last 30 days', '90d': 'Last 90 days', '12m': 'Last 12 months', all: 'All records' }[selectedPeriod] || 'Last 12 months');
   const recordsInPeriod = (list) => list.filter(r => dateWithinPeriod(r.date || r.createdAt?.slice(0, 10)) && (selectedSite === 'all' || r.siteId === selectedSite));
 
@@ -550,7 +546,6 @@
     return `<button class="quick-action-card" data-export="${key}" type="button"><span class="quick-action-icon">${icon(iconName)}</span><span style="flex:1"><b>${title}</b><small>${sub}</small></span><span style="color:var(--muted-2)">${icon('download')}</span></button>`;
   }
 
-  /* RECONSTRUCTED: settings section */
   function renderSettings() {
     const backendReady = Boolean(window.MugambiBackend?.ready);
     return `${pageIntro('WORKSPACE PREFERENCES', 'Settings', 'Control the appearance, measurement display and data options for this owner workspace.', '')}
@@ -603,53 +598,132 @@
     if (summary) summary.textContent = alerts.length ? `${alerts.length} alert${alerts.length === 1 ? '' : 's'}` : "You're all caught up.";
   }
 
+  /* ============================================================
+     CHART — handles single-point data, bar mode, layout timing
+     ============================================================ */
   function renderTrendChart(canvasId, emptyId) {
     const canvas = document.getElementById(canvasId);
     const emptyEl = document.getElementById(emptyId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    canvas.width = canvas.offsetWidth * 2;
-    canvas.height = canvas.offsetHeight * 2;
+
+    // Wait for layout — offsetWidth can be 0 right after innerHTML
+    const cssWidth = canvas.offsetWidth;
+    const cssHeight = canvas.offsetHeight || 225;
+    if (cssWidth === 0) {
+      requestAnimationFrame(() => renderTrendChart(canvasId, emptyId));
+      return;
+    }
+
+    canvas.width = cssWidth * 2;
+    canvas.height = cssHeight * 2;
+
     const sales = recordsInPeriod(state.data.sales);
     const expenses = recordsInPeriod(state.data.expenses);
+
     if (!sales.length && !expenses.length) {
       canvas.style.display = 'none';
-      if (emptyEl) { emptyEl.classList.remove('is-hidden'); emptyEl.innerHTML = `<div class="chart-empty-inner"><div class="chart-empty-icon">${icon('chart')}</div><strong>No data yet</strong><p>Record sales and expenses to see the trend here.</p></div>`; }
+      if (emptyEl) {
+        emptyEl.classList.remove('is-hidden');
+        emptyEl.innerHTML = `<div class="chart-empty-inner"><div class="chart-empty-icon">${icon('chart')}</div><strong>No data yet</strong><p>Record sales and expenses to see the trend here.</p></div>`;
+      }
       return;
     }
     canvas.style.display = 'block';
     if (emptyEl) emptyEl.classList.add('is-hidden');
+
+    // Group by month
     const months = {};
     const key = d => (d || '').slice(0, 7);
     sales.forEach(s => { const k = key(s.date); if (k) { months[k] = months[k] || { rev: 0, exp: 0 }; months[k].rev += Number(s.amountKes || 0); } });
     expenses.forEach(e => { const k = key(e.date); if (k) { months[k] = months[k] || { rev: 0, exp: 0 }; months[k].exp += Number(e.amountKes || 0); } });
     const labels = Object.keys(months).sort();
     if (!labels.length) return;
+
     const maxV = Math.max(...labels.map(k => Math.max(months[k].rev, months[k].exp)), 1);
     const w = canvas.width, h = canvas.height;
     const padL = 60, padR = 20, padT = 20, padB = 40;
     const chartW = w - padL - padR, chartH = h - padT - padB;
+
     ctx.clearRect(0, 0, w, h);
+
+    // Grid lines
     ctx.strokeStyle = '#dce5de'; ctx.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
       const y = padT + (chartH * i / 4);
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
     }
-    const stepX = chartW / Math.max(labels.length - 1, 1);
-    const drawLine = (color, getter) => {
-      ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath();
+
+    const isBar = chartMode === 'bar';
+    const REV_COLOR = '#2a7455';
+    const EXP_COLOR = '#c9a36c';
+
+    if (isBar) {
+      const groupWidth = chartW / labels.length;
+      const barWidth = Math.min(groupWidth * 0.35, 60);
+      const gap = 6;
       labels.forEach((k, i) => {
-        const v = getter(months[k]);
-        const x = padL + stepX * i;
-        const y = padT + chartH - (v / maxV) * chartH;
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        const centerX = padL + groupWidth * i + groupWidth / 2;
+        const revH = (months[k].rev / maxV) * chartH;
+        const expH = (months[k].exp / maxV) * chartH;
+
+        ctx.fillStyle = REV_COLOR;
+        ctx.fillRect(centerX - barWidth - gap / 2, padT + chartH - revH, barWidth, revH);
+
+        ctx.fillStyle = EXP_COLOR;
+        ctx.fillRect(centerX + gap / 2, padT + chartH - expH, barWidth, expH);
       });
-      ctx.stroke();
-    };
-    drawLine('#2a7455', m => m.rev);
-    drawLine('#c9a36c', m => m.exp);
-    ctx.fillStyle = '#4b5a51'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
-    labels.forEach((k, i) => { ctx.fillText(k.slice(5), padL + stepX * i, h - 15); });
+    } else {
+      const stepX = labels.length === 1 ? chartW / 2 : chartW / (labels.length - 1);
+
+      const drawLine = (color, getter) => {
+        const points = labels.map((k, i) => {
+          const v = getter(months[k]);
+          const x = padL + stepX * i;
+          const y = padT + chartH - (v / maxV) * chartH;
+          return { x, y };
+        });
+
+        if (points.length === 1) {
+          // Single point — draw a visible circle so it isn't invisible
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(points[0].x, points[0].y, 7, 0, Math.PI * 2);
+          ctx.fill();
+          return;
+        }
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        points.forEach((p, i) => {
+          i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y);
+        });
+        ctx.stroke();
+
+        // Dots on each data point
+        ctx.fillStyle = color;
+        points.forEach(p => {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      };
+
+      drawLine(REV_COLOR, m => m.rev);
+      drawLine(EXP_COLOR, m => m.exp);
+    }
+
+    // X-axis month labels
+    ctx.fillStyle = '#4b5a51';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    const lineStepX = labels.length === 1 ? chartW / 2 : chartW / (labels.length - 1);
+    const barGroupW = chartW / labels.length;
+    labels.forEach((k, i) => {
+      const x = isBar ? padL + barGroupW * i + barGroupW / 2 : padL + lineStepX * i;
+      ctx.fillText(k.slice(5), x, h - 15);
+    });
   }
 
   function renderPage(page) {
@@ -662,8 +736,9 @@
       analytics: renderAnalytics, reports: renderReports, capital: renderCapital, settings: renderSettings
     };
     content.innerHTML = (renders[page] || renderDashboard)();
-    if (page === 'dashboard') setTimeout(() => renderTrendChart('overviewTrend', 'overviewTrendEmpty'), 50);
-    if (page === 'analytics') setTimeout(() => renderTrendChart('analyticsTrend', 'analyticsTrendEmpty'), 50);
+    // requestAnimationFrame ensures layout is settled before measuring canvas
+    if (page === 'dashboard') requestAnimationFrame(() => renderTrendChart('overviewTrend', 'overviewTrendEmpty'));
+    if (page === 'analytics') requestAnimationFrame(() => renderTrendChart('analyticsTrend', 'analyticsTrendEmpty'));
     refreshNotifications();
   }
 
@@ -875,6 +950,21 @@
   }
 
   document.addEventListener('click', (e) => {
+    // Chart mode toggle — must run before other handlers
+    const chartBtn = e.target.closest('[data-chart-mode]');
+    if (chartBtn) {
+      chartMode = chartBtn.dataset.chartMode;
+      const controls = document.getElementById('analyticsChartControls');
+      if (controls) {
+        controls.querySelectorAll('button[data-chart-mode]').forEach(b => {
+          b.classList.toggle('is-selected', b.dataset.chartMode === chartMode);
+        });
+      }
+      renderTrendChart('analyticsTrend', 'analyticsTrendEmpty');
+      renderTrendChart('overviewTrend', 'overviewTrendEmpty');
+      return;
+    }
+
     const target = e.target.closest('[data-nav], [data-open-form], [data-edit-record], [data-delete-record], [data-export], [data-print], [data-toggle-theme], [data-toggle-mass], [data-signout], [data-open-panel], [data-close-panel], [data-help-action]');
     if (!target) return;
     if (target.dataset.nav) setPage(target.dataset.nav);
