@@ -186,12 +186,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .splash-loader { width: 178px; height: 3px; margin: 0 auto 14px; overflow: hidden; border-radius: 20px; background: rgba(255,255,255,.15); }
 .splash-loader span { display: block; width: 36%; height: 100%; border-radius: inherit; background: #d9eddc; animation: loaderTravel 2.1s ease-in-out infinite; }
 .splash-loading-text { margin: 0; color: #a8c7b1; font-size: 9px; }
+.splash-screen .splash-content h1 { color: #fff !important; }
+.splash-screen .splash-content h1 span { color: #e9f2ec !important; }
+.splash-screen .splash-eyebrow,
+.splash-screen .splash-tagline,
+.splash-screen .splash-loading-text { color: #e9f2ec !important; }
 .splash-orbit { position: absolute; width: min(76vw, 670px); aspect-ratio: 1; border: 1px solid rgba(220,242,225,.08); border-radius: 50%; }
 .splash-orbit-one { transform: scale(.8); }
 .splash-orbit-two { width: min(96vw, 850px); border-color: rgba(220,242,225,.045); }
-.splash-skip { position: absolute; z-index: 3; right: 34px; bottom: 36px; padding: 10px 14px; border: 1px solid rgba(255,255,255,.17); border-radius: 30px; color: #dbe9df; background: rgba(255,255,255,.07); font-size: 11px; transition: background .2s ease; }
+.splash-skip { position: absolute; z-index: 3; right: 34px; bottom: 36px; padding: 10px 14px; border: 1px solid rgba(255,255,255,.17); border-radius: 30px; color: #fff !important; background: rgba(255,255,255,.07); font-size: 11px; transition: background .2s ease; }
 .splash-skip:hover { background: rgba(255,255,255,.15); }
-.splash-footer { position: absolute; bottom: 39px; left: 50%; transform: translateX(-50%); color: rgba(225,242,229,.58); font-size: 8px; font-weight: 700; white-space: nowrap; }
+.splash-footer { position: absolute; bottom: 39px; left: 50%; transform: translateX(-50%); color: #e9f2ec !important; font-size: 8px; font-weight: 700; white-space: nowrap; }
 .splash-footer span { padding: 0 7px; }
 @keyframes loaderTravel { 0% { transform: translateX(-110%); } 55% { transform: translateX(180%); } 100% { transform: translateX(360%); } }
 @keyframes splashRise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
