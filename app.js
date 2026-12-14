@@ -85,9 +85,9 @@
   function emptyPreferences() {
     return { theme: 'light', displayMassUnit: 'kg', tourSeen: false, readNotifications: [], period: '12m', siteFilter: 'all' };
   }
-  function loadState() {
+  function loadState(storageKey) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(storageKey);
       if (!raw) return { data: emptyData(), preferences: emptyPreferences() };
       const parsed = JSON.parse(raw);
       const blank = emptyData();
@@ -100,7 +100,9 @@
       return { data: emptyData(), preferences: emptyPreferences() };
     }
   }
-  let state = loadState();
+  let state = { data: emptyData(), preferences: emptyPreferences() };
+  let activeUserId = null;
+  let activeStorageKey = null;
   let currentPage = 'dashboard';
   let chartMode = 'line';
   let selectedPeriod = state.preferences.period || '12m';
@@ -137,14 +139,18 @@
      ============================================================ */
   let saveTimer = null;
   const store = () => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (activeStorageKey) localStorage.setItem(activeStorageKey, JSON.stringify(state));
     applyTheme();
 
-    if (window.MugambiBackend?.ready) {
+    if (activeUserId && window.MugambiBackend?.ready) {
       clearTimeout(saveTimer);
+      const userId = activeUserId;
+      const workspaceData = JSON.parse(JSON.stringify(state.data));
       saveTimer = setTimeout(async () => {
+        saveTimer = null;
+        if (activeUserId !== userId) return;
         try {
-          await window.MugambiBackend.saveWorkspace(state.data);
+          await window.MugambiBackend.saveWorkspace(workspaceData);
         } catch (err) {
           console.error('Cloud save failed:', err);
           toast('Cloud save failed', 'Saved locally, but not synced. Check your connection.', 'error');
@@ -167,7 +173,7 @@
   const recordsInPeriod = (list) => list.filter(r => dateWithinPeriod(r.date || r.createdAt?.slice(0, 10)) && (selectedSite === 'all' || r.siteId === selectedSite));
 
   function siteFilterSelect(id) {
-    return `<select class="filter-select" id="${id}" aria-label="Filter by farm location"><option value="all" ${selectedSite === 'all' ? 'selected' : ''}>All locations</option>${state.data.sites.map(site => `<option value="${site.id}" ${selectedSite === site.id ? 'selected' : ''}>${esc(site.name)}</option>`).join('')}</select>`;
+    return `<select class="filter-select" id="${id}" aria-label="Filter by farm location"><option value="all" ${selectedSite === 'all' ? 'selected' : ''}>All locations</option>${state.data.sites.map(site => `<option value="${esc(site.id)}" ${selectedSite === site.id ? 'selected' : ''}>${esc(site.name)}</option>`).join('')}</select>`;
   }
 
   function applyTheme() {
@@ -191,11 +197,42 @@
         if (!Array.isArray(remote[key])) remote[key] = blank[key];
       });
       state.data = { ...blank, ...remote };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      if (activeStorageKey) localStorage.setItem(activeStorageKey, JSON.stringify(state));
     } catch (error) {
       console.error('Workspace loading failed:', error);
       toast('Could not load cloud records', 'The backend connection needs attention. The local preview remains available.', 'error');
     }
+  }
+
+  function activateUser(user) {
+    const storageKey = `${STORAGE_KEY}:${user.id}`;
+    if (activeStorageKey === storageKey) return;
+
+    activeUserId = user.id;
+    activeStorageKey = storageKey;
+    state = loadState(storageKey);
+    selectedPeriod = state.preferences.period || '12m';
+    selectedSite = state.preferences.siteFilter || 'all';
+
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch (error) {
+      console.error('Could not remove the legacy unscoped workspace cache:', error);
+    }
+  }
+
+  function clearActiveUserCache() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!activeStorageKey) return;
+    try {
+      localStorage.removeItem(activeStorageKey);
+    } catch (error) {
+      console.error('Could not clear the signed-out workspace cache:', error);
+    }
+    activeStorageKey = null;
+    activeUserId = null;
+    state = { data: emptyData(), preferences: emptyPreferences() };
   }
 
   /* ============================================================
@@ -207,12 +244,21 @@
       return;
     }
 
-    const { data: { user } } = await window.supabaseClient.auth.getUser();
+    const { data: { user }, error } = await window.supabaseClient.auth.getUser();
+    if (error) {
+      console.error('Could not verify the current user:', error);
+      alert('Could not verify your sign-in. Check your connection and try again.');
+      return;
+    }
     if (!user) {
+      activeStorageKey = null;
+      activeUserId = null;
+      state = { data: emptyData(), preferences: emptyPreferences() };
       showAuthScreen();
       return;
     }
 
+    activateUser(user);
     if (splashTimer) clearTimeout(splashTimer);
     $('#splashScreen').classList.add('is-leaving');
     setTimeout(async () => {
@@ -293,16 +339,20 @@
       signInBtn.disabled = true;
       signInBtn.textContent = 'Signing in…';
 
-      const { error } = await window.supabaseClient.auth.signInWithPassword({
-        email: emailEl.value.trim(),
-        password: passEl.value
-      });
-      signInBtn.disabled = false;
-      signInBtn.textContent = 'Sign in';
-
-      if (error) { errEl.textContent = error.message; return; }
-      root.classList.add('is-hidden');
-      await enterWorkspace();
+      try {
+        const { error } = await window.supabaseClient.auth.signInWithPassword({
+          email: emailEl.value.trim(),
+          password: passEl.value
+        });
+        if (error) throw error;
+        root.classList.add('is-hidden');
+        await enterWorkspace();
+      } catch (error) {
+        errEl.textContent = error.message || 'Sign-in failed. Check your details and try again.';
+      } finally {
+        signInBtn.disabled = false;
+        signInBtn.textContent = 'Sign in';
+      }
     };
   }
 
@@ -370,7 +420,7 @@
   }
   function enterpriseSelectFields(selectedType = '') {
     const opts = allEnterprises();
-    return `<div class="form-field"><label>Record against</label><select name="enterpriseType" class="enterprise-type"><option value="">General farm</option><option value="crop" ${selectedType === 'crop' ? 'selected' : ''}>Crop</option><option value="livestock" ${selectedType === 'livestock' ? 'selected' : ''}>Livestock</option></select></div><div class="form-field enterprise-record-field"><label>Crop / livestock group</label><select name="enterpriseId"><option value="">No specific enterprise</option>${opts.map(x => `<option value="${x.id}" data-type="${x.type}">${esc(x.name)} (${x.type})</option>`).join('')}</select></div>`;
+    return `<div class="form-field"><label>Record against</label><select name="enterpriseType" class="enterprise-type"><option value="">General farm</option><option value="crop" ${selectedType === 'crop' ? 'selected' : ''}>Crop</option><option value="livestock" ${selectedType === 'livestock' ? 'selected' : ''}>Livestock</option></select></div><div class="form-field enterprise-record-field"><label>Crop / livestock group</label><select name="enterpriseId"><option value="">No specific enterprise</option>${opts.map(x => `<option value="${esc(x.id)}" data-type="${esc(x.type)}">${esc(x.name)} (${esc(x.type)})</option>`).join('')}</select></div>`;
   }
   function siteSelect(label = 'Farm location') {
     return `<div class="form-field"><label>${label}</label><select name="siteId">${optionList(state.data.sites)}</select><small class="form-hint">Optional. Add a farm location first if you want to assign this record.</small></div>`;
@@ -441,20 +491,20 @@
   }
 
   function renderLocations() {
-    const rows = state.data.sites.map(s => `<tr><td><strong>${esc(s.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(s.region || 'Region not provided')}</div></td><td>${esc(s.area ? `${number(s.area)} ${s.areaUnit || 'acres'}` : '—')}</td><td>${shortDate(s.createdAt?.slice(0,10))}</td><td><span class="status-pill neutral">Owner-managed</span></td><td><button class="inline-link" data-edit-record="site" data-record-id="${s.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="site" data-record-id="${s.id}" type="button">Delete</button></td></tr>`);
+    const rows = state.data.sites.map(s => `<tr><td><strong>${esc(s.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(s.region || 'Region not provided')}</div></td><td>${esc(s.area ? `${number(s.area)} ${s.areaUnit || 'acres'}` : '—')}</td><td>${shortDate(s.createdAt?.slice(0,10))}</td><td><span class="status-pill neutral">Owner-managed</span></td><td><button class="inline-link" data-edit-record="site" data-record-id="${esc(s.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="site" data-record-id="${esc(s.id)}" type="button">Delete</button></td></tr>`);
     return `${pageIntro('FARM STRUCTURE', 'Farm locations', 'Manage the current farm location and add another only when Mugambi acquires or establishes one. All locations remain under the same owner workspace.', `<button class="primary-button" data-open-form="site" type="button">${icon('plus')}Add location</button>`)}
       <div class="info-banner" style="margin-bottom:15px">${icon('info')}<p><strong>Owner-managed structure.</strong> This is not a branch-manager system. Mugambi remains the owner and can view each location individually or together from the main dashboard. No location has been created in this workspace yet.</p></div>
       <section class="panel-card"><div class="panel-heading"><div><h3>Registered locations</h3><p>${state.data.sites.length} location${state.data.sites.length === 1 ? '' : 's'} added</p></div></div>${state.data.sites.length ? tableShell(['LOCATION','AREA','ADDED','ACCESS','ACTIONS'], rows, '') : emptyState('No farm locations yet', 'Create a record for the farm Mugambi currently operates. You can add more locations later without creating separate owner accounts.', 'Add current farm location', 'site', 'pin')}</section>`;
   }
 
   function renderCrops() {
-    const rows = state.data.crops.map(c => `<tr><td><strong>${esc(c.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(c.variety || 'Variety not specified')}</div></td><td>${esc(siteName(c.siteId))}</td><td>${esc(c.plotName || '—')}</td><td>${shortDate(c.plantedOn)}</td><td><span class="status-pill ${c.status === 'Harvested' ? 'neutral' : 'success'}">${esc(c.status || 'Growing')}</span></td><td><button class="inline-link" data-edit-record="crop" data-record-id="${c.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="crop" data-record-id="${c.id}" type="button">Delete</button></td></tr>`);
+    const rows = state.data.crops.map(c => `<tr><td><strong>${esc(c.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(c.variety || 'Variety not specified')}</div></td><td>${esc(siteName(c.siteId))}</td><td>${esc(c.plotName || '—')}</td><td>${shortDate(c.plantedOn)}</td><td><span class="status-pill ${c.status === 'Harvested' ? 'neutral' : 'success'}">${esc(c.status || 'Growing')}</span></td><td><button class="inline-link" data-edit-record="crop" data-record-id="${esc(c.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="crop" data-record-id="${esc(c.id)}" type="button">Delete</button></td></tr>`);
     return `${pageIntro('CROP ENTERPRISES', 'Crop management', 'Register the crops Mugambi actually grows. Each crop can be linked to a farm location and plot, then connected to costs, harvest records and sales.', `<button class="primary-button" data-open-form="crop" type="button">${icon('plus')}Register crop</button>`)}
       <section class="panel-card"><div class="panel-heading"><div><h3>Registered crops</h3><p>Crop records created by the owner</p></div><span class="status-pill neutral">${state.data.crops.length} crops</span></div>${state.data.crops.length ? tableShell(['CROP','LOCATION','PLOT / FIELD','PLANTING DATE','STATUS','ACTIONS'], rows, '') : emptyState('No crops registered', 'Start by entering a crop Mugambi is currently growing. The application will not insert a pre-selected crop list.', 'Register first crop', 'crop', 'sprout')}</section>`;
   }
 
   function renderLivestock() {
-    const rows = state.data.livestockGroups.map(g => `<tr><td><strong>${esc(g.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(g.species || 'Species not specified')}${g.breed ? ` · ${esc(g.breed)}` : ''}</div></td><td>${number(g.headCount)} head</td><td>${esc(siteName(g.siteId))}</td><td>${shortDate(g.createdAt?.slice(0,10))}</td><td><button class="inline-link" data-edit-record="livestock" data-record-id="${g.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="livestock" data-record-id="${g.id}" type="button">Delete</button></td></tr>`);
+    const rows = state.data.livestockGroups.map(g => `<tr><td><strong>${esc(g.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(g.species || 'Species not specified')}${g.breed ? ` · ${esc(g.breed)}` : ''}</div></td><td>${number(g.headCount)} head</td><td>${esc(siteName(g.siteId))}</td><td>${shortDate(g.createdAt?.slice(0,10))}</td><td><button class="inline-link" data-edit-record="livestock" data-record-id="${esc(g.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="livestock" data-record-id="${esc(g.id)}" type="button">Delete</button></td></tr>`);
     const healthCost = state.data.expenses.filter(e => e.category === 'Veterinary & animal health' || e.category === 'Animal feed').reduce((s,e) => s + Number(e.amountKes || 0), 0);
     return `${pageIntro('LIVESTOCK ENTERPRISES', 'Livestock management', 'Keep a basic record of animal groups, headcount, location, feed and health-related spending, and weight-based production such as milk or eggs where applicable.', `<button class="primary-button" data-open-form="livestock" type="button">${icon('plus')}Register animal group</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('Registered groups', number(state.data.livestockGroups.length), 'Groups entered by Mugambi', 'cow')}${makeMetric('Feed & veterinary spending', money(healthCost), 'Based on recorded expense categories', 'wallet')}</div>
@@ -472,7 +522,7 @@
     const rows = state.data.inventory.map(item => {
       const balance = itemBalance(item.id);
       const low = Number(item.reorderKg || 0) > 0 && balance <= Number(item.reorderKg || 0);
-      return `<tr><td><strong>${esc(item.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(item.category || 'Uncategorised')}</div></td><td>${esc(siteName(item.siteId))}</td><td><strong>${displayWeight(balance)}</strong></td><td>${displayWeight(item.reorderKg)}</td><td><span class="status-pill ${low ? 'warning' : 'neutral'}">${low ? 'Low stock' : 'In range'}</span></td><td><button class="inline-link" data-open-form="movement" data-item-id="${item.id}" type="button">Update stock</button></td></tr>`;
+      return `<tr><td><strong>${esc(item.name)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(item.category || 'Uncategorised')}</div></td><td>${esc(siteName(item.siteId))}</td><td><strong>${displayWeight(balance)}</strong></td><td>${displayWeight(item.reorderKg)}</td><td><span class="status-pill ${low ? 'warning' : 'neutral'}">${low ? 'Low stock' : 'In range'}</span></td><td><button class="inline-link" data-open-form="movement" data-item-id="${esc(item.id)}" type="button">Update stock</button></td></tr>`;
     });
     const lowCount = state.data.inventory.filter(i => Number(i.reorderKg || 0) > 0 && itemBalance(i.id) <= Number(i.reorderKg || 0)).length;
     return `${pageIntro('INPUT CONTROL', 'Inputs & stock', 'Track seeds, fertiliser, pesticides, feed and other items. Stock quantities are recorded by weight in kilograms or tonnes; purchases and usage can be logged as separate movements.', `<button class="secondary-button" data-open-form="movement" type="button">${icon('plus')}Stock movement</button><button class="primary-button" data-open-form="inventory" type="button">${icon('plus')}Add item</button>`)}
@@ -482,7 +532,7 @@
 
   function renderExpenses() {
     const list = [...state.data.expenses].sort((a,b) => b.date.localeCompare(a.date));
-    const rows = list.map(e => `<tr><td>${shortDate(e.date)}</td><td><strong>${esc(e.description || e.category)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(e.category)}</div></td><td>${esc(siteName(e.siteId))}</td><td>${esc(enterpriseName(e.enterpriseType, e.enterpriseId))}</td><td><strong>${money(e.amountKes)}</strong></td><td><span class="status-pill ${e.paymentStatus === 'Paid' ? 'neutral' : 'warning'}">${esc(e.paymentStatus || 'Paid')}</span></td><td><button class="inline-link" data-edit-record="expense" data-record-id="${e.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="expense" data-record-id="${e.id}" type="button">Delete</button></td></tr>`);
+    const rows = list.map(e => `<tr><td>${shortDate(e.date)}</td><td><strong>${esc(e.description || e.category)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(e.category)}</div></td><td>${esc(siteName(e.siteId))}</td><td>${esc(enterpriseName(e.enterpriseType, e.enterpriseId))}</td><td><strong>${money(e.amountKes)}</strong></td><td><span class="status-pill ${e.paymentStatus === 'Paid' ? 'neutral' : 'warning'}">${esc(e.paymentStatus || 'Paid')}</span></td><td><button class="inline-link" data-edit-record="expense" data-record-id="${esc(e.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="expense" data-record-id="${esc(e.id)}" type="button">Delete</button></td></tr>`);
     const total = list.reduce((s,e) => s + Number(e.amountKes || 0), 0);
     return `${pageIntro('FINANCIAL RECORDS', 'Expenses', 'Capture every farm expense and assign it to a location, crop or livestock group where possible. This is the financial record used in the dashboard calculations.', `<button class="primary-button" data-open-form="expense" type="button">${icon('plus')}Record expense</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('All recorded expenses', money(total), `${list.length} expense record${list.length === 1 ? '' : 's'}`, 'wallet')}${makeMetric('Expense categories', number(new Set(list.map(e => e.category)).size), 'Categories used so far', 'filter')}</div>
@@ -492,7 +542,7 @@
   function renderCapital() {
     const list = [...state.data.capitalEntries].sort((a,b) => b.date.localeCompare(a.date));
     const sumType = type => list.filter(x=>x.type===type).reduce((sum,x)=>sum+Number(x.amountKes||0),0);
-    const rows = list.map(x => `<tr><td>${shortDate(x.date)}</td><td><strong>${esc(x.description)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(x.type)}</div></td><td>${esc(siteName(x.siteId))}</td><td><strong>${money(x.amountKes)}</strong></td><td><button class="inline-link" data-edit-record="capital" data-record-id="${x.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="capital" data-record-id="${x.id}" type="button">Delete</button></td></tr>`);
+    const rows = list.map(x => `<tr><td>${shortDate(x.date)}</td><td><strong>${esc(x.description)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(x.type)}</div></td><td>${esc(siteName(x.siteId))}</td><td><strong>${money(x.amountKes)}</strong></td><td><button class="inline-link" data-edit-record="capital" data-record-id="${esc(x.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="capital" data-record-id="${esc(x.id)}" type="button">Delete</button></td></tr>`);
     return `${pageIntro('CAPITAL VISIBILITY', 'Capital & assets', 'Keep owner capital, financing and major asset purchases visible without mixing them into ordinary operating expenses.', `<button class="primary-button" data-open-form="capital" type="button">${icon('plus')}Add capital record</button>`)}
       <div class="metric-grid">${makeMetric('Capital introduced',money(sumType('Capital introduced')),'Owner funds added','bank')}${makeMetric('Loans received',money(sumType('Loan received')),'Borrowed funds recorded','wallet')}${makeMetric('Asset purchases',money(sumType('Asset purchase')),'Major farm investments','boxes')}${makeMetric('Withdrawals & repayments',money(sumType('Owner withdrawal')+sumType('Loan repayment')),'Money leaving the capital ledger','trend')}</div>
       <section class="panel-card"><div class="panel-heading"><div><h3>Capital and asset register</h3><p>Contributions, financing, major assets, withdrawals and repayments</p></div><button class="secondary-button" data-export="capitalEntries" type="button">${icon('download')}Export CSV</button></div>${list.length ? tableShell(['DATE','DESCRIPTION / TYPE','LOCATION','AMOUNT','ACTIONS'],rows,'') : emptyState('No capital records yet','Add a real owner contribution, loan or major asset purchase when it occurs.','Add first capital record','capital','bank')}</section>`;
@@ -500,7 +550,7 @@
 
   function renderProduction() {
     const list = [...state.data.production].sort((a,b) => b.date.localeCompare(a.date));
-    const rows = list.map(p => `<tr><td>${shortDate(p.date)}</td><td><strong>${esc(enterpriseName(p.enterpriseType, p.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(p.enterpriseType || 'Enterprise')}</div></td><td>${esc(siteName(p.siteId))}</td><td><strong>${displayWeight(p.quantityKg)}</strong></td><td>${displayWeight(p.lossKg || 0)}</td><td>${esc(p.notes || '—')}</td><td><button class="inline-link" data-edit-record="production" data-record-id="${p.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="production" data-record-id="${p.id}" type="button">Delete</button></td></tr>`);
+    const rows = list.map(p => `<tr><td>${shortDate(p.date)}</td><td><strong>${esc(enterpriseName(p.enterpriseType, p.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(p.enterpriseType || 'Enterprise')}</div></td><td>${esc(siteName(p.siteId))}</td><td><strong>${displayWeight(p.quantityKg)}</strong></td><td>${displayWeight(p.lossKg || 0)}</td><td>${esc(p.notes || '—')}</td><td><button class="inline-link" data-edit-record="production" data-record-id="${esc(p.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="production" data-record-id="${esc(p.id)}" type="button">Delete</button></td></tr>`);
     const produced = list.reduce((s,p) => s + Number(p.quantityKg || 0), 0);
     const losses = list.reduce((s,p) => s + Number(p.lossKg || 0), 0);
     return `${pageIntro('PHYSICAL OUTPUT', 'Production & harvest', 'Record the quantity harvested or produced, including losses where they are known.', `<button class="primary-button" data-open-form="production" type="button">${icon('plus')}Record production</button>`)}
@@ -510,7 +560,7 @@
 
   function renderSales() {
     const list = [...state.data.sales].sort((a,b) => b.date.localeCompare(a.date));
-    const rows = list.map(s => `<tr><td>${shortDate(s.date)}</td><td><strong>${esc(enterpriseName(s.enterpriseType, s.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(s.customer || 'Customer not recorded')}</div></td><td>${displayWeight(s.quantityKg)}</td><td>${money(s.pricePerKgKes)} / kg</td><td><strong>${money(s.amountKes)}</strong></td><td><span class="status-pill ${s.paymentStatus === 'Paid' ? 'neutral' : 'warning'}">${esc(s.paymentStatus)}</span></td><td><button class="inline-link" data-edit-record="sale" data-record-id="${s.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="sale" data-record-id="${s.id}" type="button">Delete</button></td></tr>`);
+    const rows = list.map(s => `<tr><td>${shortDate(s.date)}</td><td><strong>${esc(enterpriseName(s.enterpriseType, s.enterpriseId))}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(s.customer || 'Customer not recorded')}</div></td><td>${displayWeight(s.quantityKg)}</td><td>${money(s.pricePerKgKes)} / kg</td><td><strong>${money(s.amountKes)}</strong></td><td><span class="status-pill ${s.paymentStatus === 'Paid' ? 'neutral' : 'warning'}">${esc(s.paymentStatus)}</span></td><td><button class="inline-link" data-edit-record="sale" data-record-id="${esc(s.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="sale" data-record-id="${esc(s.id)}" type="button">Delete</button></td></tr>`);
     const revenue = list.reduce((s,x) => s + Number(x.amountKes || 0), 0);
     const receivable = list.filter(x => x.paymentStatus !== 'Paid').reduce((s,x) => s + Number(x.amountKes || 0), 0);
     return `${pageIntro('MONEY EARNED', 'Sales & revenue', 'Record what was actually sold, the quantity, price and payment status.', `<button class="primary-button" data-open-form="sale" type="button">${icon('plus')}Record sale</button>`)}
@@ -520,7 +570,7 @@
 
   function renderWork() {
     const list = [...state.data.workLogs].sort((a,b) => b.date.localeCompare(a.date));
-    const rows = list.map(w => `<tr><td>${shortDate(w.date)}</td><td><strong>${esc(w.task)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(enterpriseName(w.enterpriseType, w.enterpriseId))}</div></td><td>${esc(siteName(w.siteId))}</td><td>${number(w.people || 0)} people</td><td>${number(w.hours || 0)} hours</td><td>${esc(w.equipment || '—')}</td><td><button class="inline-link" data-edit-record="work" data-record-id="${w.id}" type="button">Edit</button> · <button class="inline-link" data-delete-record="work" data-record-id="${w.id}" type="button">Delete</button></td></tr>`);
+    const rows = list.map(w => `<tr><td>${shortDate(w.date)}</td><td><strong>${esc(w.task)}</strong><div style="margin-top:4px;color:var(--muted-2);font-size:8px">${esc(enterpriseName(w.enterpriseType, w.enterpriseId))}</div></td><td>${esc(siteName(w.siteId))}</td><td>${number(w.people || 0)} people</td><td>${number(w.hours || 0)} hours</td><td>${esc(w.equipment || '—')}</td><td><button class="inline-link" data-edit-record="work" data-record-id="${esc(w.id)}" type="button">Edit</button> · <button class="inline-link" data-delete-record="work" data-record-id="${esc(w.id)}" type="button">Delete</button></td></tr>`);
     const hours = list.reduce((s,w) => s + Number(w.hours || 0), 0);
     return `${pageIntro('OPERATIONS', 'Work & equipment', 'Record work completed, people involved, hours spent and equipment used.', `<button class="primary-button" data-open-form="work" type="button">${icon('plus')}Add work record</button>`)}
       <div class="metric-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px">${makeMetric('Work records', number(list.length), 'Tasks recorded', 'clipboard')}${makeMetric('Recorded work time', `${number(hours)} hours`, 'Total hours entered', 'clock')}</div>
@@ -957,7 +1007,7 @@
   }
   function endTour() {
     state.preferences.tourSeen = true;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (activeStorageKey) localStorage.setItem(activeStorageKey, JSON.stringify(state));
     $('#tourRoot').innerHTML = '';
   }
 
@@ -987,7 +1037,12 @@
     if (target.dataset.print !== undefined) window.print();
     if (target.dataset.toggleTheme !== undefined) { state.preferences.theme = state.preferences.theme === 'dark' ? 'light' : 'dark'; store(); renderPage(currentPage); }
     if (target.dataset.toggleMass !== undefined) { state.preferences.displayMassUnit = state.preferences.displayMassUnit === 't' ? 'kg' : 't'; store(); renderPage(currentPage); }
-    if (target.dataset.signout !== undefined && window.MugambiBackend?.signOut) { window.MugambiBackend.signOut().then(() => location.reload()); }
+    if (target.dataset.signout !== undefined && window.MugambiBackend?.signOut) {
+      window.MugambiBackend.signOut().catch(error => {
+        console.error('Sign-out failed:', error);
+        toast('Could not sign out', 'Please try again.', 'error');
+      });
+    }
     if (target.dataset.openPanel) openPanel(target.dataset.openPanel);
     if (target.dataset.closePanel) closePanel(target.dataset.closePanel);
     if (target.dataset.helpAction) {
@@ -1015,6 +1070,18 @@
   });
 
   document.addEventListener('DOMContentLoaded', () => {
+    if (window.supabaseClient) {
+      window.supabaseClient.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT') {
+          clearActiveUserCache();
+          location.reload();
+        } else if (event === 'SIGNED_IN' && activeUserId && session?.user?.id !== activeUserId) {
+          clearTimeout(saveTimer);
+          saveTimer = null;
+          location.reload();
+        }
+      });
+    }
     $('#navToggle')?.addEventListener('click', openDrawer);
     $('#drawerClose')?.addEventListener('click', closeDrawer);
     $('#drawerScrim')?.addEventListener('click', closeDrawer);

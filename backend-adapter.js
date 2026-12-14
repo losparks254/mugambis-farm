@@ -53,6 +53,7 @@ window.MugambiBackend = {
   },
 
   async signOut() {
-    await window.supabaseClient.auth.signOut();
+    const { error } = await window.supabaseClient.auth.signOut();
+    if (error) throw error;
   }
 };

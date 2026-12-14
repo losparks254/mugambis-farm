@@ -28,11 +28,33 @@ The interface intentionally starts with **no sample branches, sites, plots, crop
 - CSV exports and browser print / Save as PDF.
 - A destructive reset that requires the user to type `RESET`, clears the app's local data and preferences, and returns to the first-run state.
 
-## Important: demo storage versus production storage
+## Current storage and security
 
-This is a front-end preview, **not a production-connected database application**. In this preview, data is saved in the current browser's local storage. It is not synchronised across devices and is not a secure backup. Clearing browser data or using another browser/device will not preserve the records.
+The current app signs in with Supabase Auth and reads/writes the `farm_workspaces` table. It also keeps a per-user `localStorage` cache for responsiveness; that cache is removed on sign-out, but browser storage is not encrypted and is accessible to anyone who can use the signed-in browser profile. Use HTTPS and do not treat this cache as a secure backup.
 
-The backend developer should connect Firebase Authentication and Cloud Firestore (or the chosen Render API/database) before Mugambi uses this for real farm records.
+The Supabase publishable key in `supabase-client.js` is intentionally public. Never put a Supabase `service_role` key, database password, or other privileged secret in browser code.
+
+### Required Supabase row-level security
+
+The browser is untrusted. Enable RLS on `public.farm_workspaces`, grant access only to authenticated users, and ensure every operation is restricted to the signed-in user's `user_id`. The table needs a unique constraint on `user_id` for the workspace upsert. For example:
+
+```sql
+alter table public.farm_workspaces enable row level security;
+revoke all on public.farm_workspaces from anon;
+grant select, insert, update, delete on public.farm_workspaces to authenticated;
+
+drop policy if exists "workspace owner only" on public.farm_workspaces;
+create policy "workspace owner only"
+  on public.farm_workspaces
+  for all
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+```
+
+Review the table's existing grants and policies before relying on this example. PostgreSQL policies are permissive by default and combine with OR, so remove any broader policy that grants access to other users or to `anon`. Never use a service-role key in the app.
+
+Before production, also configure HTTPS and security response headers at the hosting provider, enable suitable Supabase Auth protections (including MFA where available), and verify the actual database policies and Auth settings in the Supabase project. Those hosted settings are not present in this repository, so the repository alone cannot establish that production data is protected.
 
 ## Suggested backend contract
 
@@ -56,7 +78,7 @@ window.MugambiBackend = {
 };
 ```
 
-A clearly marked `backend-adapter.js` placeholder is loaded before `app.js`. The backend developer should replace its placeholder methods with the Firebase / Render implementation. The front end attempts to call `loadWorkspace()` after the splash screen when `ready` is set to `true`.
+`backend-adapter.js` connects the front end to the configured Supabase project. The app attempts to load the authenticated user's workspace after sign-in.
 
 ### Suggested logical collections
 
@@ -76,12 +98,12 @@ Every record should include `ownerUid`, `farmId` (or equivalent), `createdAt` an
 
 ## Backend responsibilities and safeguards
 
-1. Authenticate Mugambi before loading or mutating cloud records. The current preview has no login screen or real identity verification.
+1. Supabase Auth authenticates users before the app loads or mutates cloud records. Keep account recovery and authentication protections configured in the Supabase project.
 2. Scope every query and mutation to the authenticated owner's farm. Future locations are children of the same owner's farm workspace; they are not separate branch-manager accounts.
 3. Enforce Firestore Security Rules or API authorization on the server. Do not trust a `userId` supplied by the browser.
 4. Keep Firebase Admin credentials, service-account keys and privileged deletion logic out of front-end JavaScript.
 5. Implement `deleteAllWorkspaceData()` as an authenticated server-side operation. It should delete the owner's related documents and any associated Storage files, then confirm completion. The UI will not pretend that local deletion has removed cloud data.
-6. Implement `loadWorkspace()` to return records in the shape used by `emptyData()` in `app.js`, then hydrate the interface after authentication.
+6. `loadWorkspace()` returns records in the shape used by `emptyData()` in `app.js`, then hydrates the interface after authentication.
 7. Implement `saveRecord(collectionName, record)` as a validated create/upsert operation with server timestamps.
 8. Implement `deleteRecord(collectionName, recordId)` with owner scoping. When a location or enterprise is deleted, preserve the financial records and clear their references rather than deleting history. Consider an offline queue only after the core sync behaviour is reliable.
 
