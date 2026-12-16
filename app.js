@@ -245,7 +245,7 @@
     }
 
     const { data: { user }, error } = await window.supabaseClient.auth.getUser();
-    if (error) {
+    if (error && error.name !== 'AuthSessionMissingError') {
       console.error('Could not verify the current user:', error);
       alert('Could not verify your sign-in. Check your connection and try again.');
       return;
